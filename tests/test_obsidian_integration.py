@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+from uuid import UUID
 
 import pytest
 import yaml
 from conftest import (
     COST, COST_FINDING, ESCALATE, EVIDENCE, FAILURE_MODES, FIX, FULL_RESEARCH, LOAD, PASS, RESEARCH, TASK,
     VALID_DRAFT, WRITE, C, G, R, Script, V,
-    draft_with, files, finding, frontmatter, put, research, run, seed, steps,
+    assert_provenance, draft_with, files, finding, frontmatter, put, research, run, seed, steps,
 )  # fmt: skip
 
 from integrations.obsidian import UnverifiedWriteError, VaultError, VaultReader, VaultWriter
@@ -311,6 +312,83 @@ def test_case_11_writer_itself_refuses_unverified_notes(vault, approval):
     with pytest.raises(UnverifiedWriteError):
         VaultWriter(vault).write_note("Note", {}, "Body\n", **approval)
     assert files(vault) == []
+
+
+# --- Provenance of wiki notes ---------------------------------------------
+
+
+def approved_state(**changes):
+    return {
+        **initial_state(TASK, [FAILURE_MODES]),
+        "draft": VALID_DRAFT,
+        "evidence": [finding()],
+        "schema_valid": True,
+        "critic_review": PASS.model_dump(),
+        **changes,
+    }
+
+
+def test_write_node_records_provenance_with_the_states_run_id(vault):
+    state = approved_state(run_id="run-42")
+    saved = obsidian_write_node(state, writer=VaultWriter(vault))["saved_note"]
+    assert_provenance(vault / saved, "run-42")
+
+
+@pytest.mark.parametrize("missing", [None, "", "  "])
+def test_write_node_generates_a_run_id_when_the_state_has_none(vault, missing):
+    state = approved_state(run_id=missing)
+    if missing is None:
+        del state["run_id"]
+    saved = obsidian_write_node(state, writer=VaultWriter(vault))["saved_note"]
+    run_id = frontmatter(vault / saved)["source_run_id"]
+    assert str(UUID(run_id)) == run_id
+    assert_provenance(vault / saved, run_id)
+
+
+def test_writer_adds_provenance_itself_and_callers_cannot_forge_it(vault):
+    forged = {"critic_verdict": "RETRY_GENERATE", "reviewed_at": "yesterday", "source_run_id": "forged"}
+    path = VaultWriter(vault).write_note("Note", forged, "Body\n", **APPROVED, run_id="real")
+    assert_provenance(vault / path, "real")
+    bare = vault / save(vault, "Bare")
+    assert_provenance(bare, str(UUID(frontmatter(bare)["source_run_id"])))
+
+
+def test_run_id_is_unique_per_run_and_can_be_chosen():
+    first, second = initial_state(TASK)["run_id"], initial_state(TASK)["run_id"]
+    assert UUID(first) != UUID(second)
+    assert initial_state(TASK, run_id="run-42")["run_id"] == "run-42"
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["given", "absent"])
+def test_run_id_is_stable_across_the_whole_run(vault, given):
+    state = initial_state(TASK, [FAILURE_MODES])
+    expected = state["run_id"]
+    if not given:
+        del state["run_id"]
+    fakes = {"researcher": Script(*FULL_RESEARCH), "generator": Script(VALID_DRAFT), "critic": Script(FIX, PASS)}
+    result = build_graph(**fakes, vault=vault).invoke(state)
+    seen = {call[0][0]["run_id"] for name in ("researcher", "generator") for call in fakes[name].calls}
+    assert len(fakes["generator"].calls) == 2
+    assert seen == {result["run_id"]}
+    assert UUID(result["run_id"])
+    if given:
+        assert result["run_id"] == expected
+    assert_provenance(vault / result["saved_note"], result["run_id"])
+
+
+def test_a_later_run_with_the_same_content_keeps_the_first_note(vault):
+    paths = [
+        VaultWriter(vault).write_note("Note", {}, "Body\n", **APPROVED, run_id=run_id) for run_id in ("one", "two")
+    ]
+    assert paths == ["wiki/Note.md"] * 2
+    assert_provenance(vault / "wiki/Note.md", "one")
+
+
+def test_an_older_note_without_provenance_does_not_count_as_saved(vault):
+    put(vault, "wiki/Note.md", "---\ncritic_verdict: PASS\n---\nBody\n")
+    path = save(vault)
+    assert path == "wiki/Note-2.md"
+    assert_provenance(vault / path, frontmatter(vault / path)["source_run_id"])
 
 
 # --- Context --------------------------------------------------------------

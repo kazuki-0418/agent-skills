@@ -19,7 +19,7 @@ from ._critic import CriticError, CriticReview, CriticReviewer, find_speculation
 from .defaults import ClaudeCodeGenerator, ClaudeCodeResearcher
 from .notes import compose_failure, compose_note
 from .schemas import TECHNICAL_ARTICLE, DomainSpec, Finding, ResearchResult, is_url, normalize
-from .state import DEFAULT_MAX_RETRIES, Failure, Outcome, Route, WikiResult, WorkflowState
+from .state import DEFAULT_MAX_RETRIES, Failure, Outcome, Route, WikiResult, WorkflowState, ensure_run_id
 
 # Reads state["research_gaps"] and answers only those. A dict of the same shape also works.
 Researcher = Callable[[WorkflowState, DomainSpec], ResearchResult | dict[str, Any]]
@@ -169,8 +169,10 @@ def obsidian_load_node(
     Runs once per run. A RETRY_RESEARCH goes straight to research_node with its own
     gaps, so wiki content that was just judged insufficient cannot answer again.
     An unusable vault, including a read-only one, ends the run before any LLM call.
+    A state built without a run_id gets one here, so every later node sees the same id.
     """
     node = "obsidian_load_node"
+    run_id = ensure_run_id(state.get("run_id"))
     topic, questions = state["topic"], state["research_questions"]
     notes, context, findings, rejected = [], [], [], []
     try:
@@ -184,7 +186,7 @@ def obsidian_load_node(
             findings, rejected = _screen(items, domain=domain, reader=reader, topic=topic)
             findings = _merge(findings)
     except (VaultError, OSError) as exc:
-        return _escalate(state, node, f"vault error: {exc}", vault_error=str(exc))
+        return _escalate(state, node, f"vault error: {exc}", vault_error=str(exc), run_id=run_id)
 
     total = len(findings)
     if reader:
@@ -198,6 +200,7 @@ def obsidian_load_node(
         gaps=gaps,
     )
     update = {
+        "run_id": run_id,
         "wiki_result": result,
         "vault_context": context,
         "evidence": [finding.model_dump() for finding in findings],
@@ -386,7 +389,12 @@ def obsidian_write_node(
                 try:
                     title, meta, body = _compose(state, domain)
                     update["saved_note"] = writer.write_note(
-                        title, meta, body, schema_valid=schema_valid, verdict=verdict
+                        title,
+                        meta,
+                        body,
+                        schema_valid=schema_valid,
+                        verdict=verdict,
+                        run_id=state.get("run_id"),
                     )
                     details.append(f"saved {update['saved_note']}")
                 except (VaultError, OSError, ValueError) as exc:

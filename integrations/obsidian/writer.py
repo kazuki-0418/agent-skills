@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -41,11 +42,13 @@ def _with_block(text: str, lines: list[str]) -> str:
 
 def _comparable(text: str) -> tuple[dict[str, Any], str]:
     meta, body = split_frontmatter(text)
+    # These differ on every run, but a note that lacks them is not the same note.
+    meta |= {key: bool(meta.get(key)) for key in ("reviewed_at", "source_run_id")}
     return {key: value for key, value in meta.items() if key != "created"}, body
 
 
 def _is_same_note(path: Path, text: str) -> bool:
-    """Whether the file already holds this note, whatever day it was created."""
+    """Whether the file already holds this note, whatever day and run it came from."""
     try:
         return _comparable(path.read_text(encoding="utf-8")) == _comparable(text)
     except (OSError, ValueError):
@@ -88,18 +91,33 @@ class VaultWriter:
         check_access(self.root, (WIKI, MISTAKES), os.W_OK | os.X_OK)
 
     def write_note(
-        self, title: str, meta: Mapping[str, Any], body: str, *, schema_valid: bool, verdict: str | None
+        self,
+        title: str,
+        meta: Mapping[str, Any],
+        body: str,
+        *,
+        schema_valid: bool,
+        verdict: str | None,
+        run_id: str | None = None,
     ) -> str:
         """Save an approved note as ``wiki/<title>.md`` and return its path in the vault.
 
         If the name is taken, a number is appended. If the same note is already there, its path
         is returned and nothing is written.
+
+        ``critic_verdict``, ``reviewed_at`` and ``source_run_id`` are always set here and replace
+        whatever ``meta`` says. Without a ``run_id`` one is generated.
         """
         if schema_valid is not True or verdict != "PASS":
             raise UnverifiedWriteError(
                 f"refusing to write to {WIKI}/: schema_valid={schema_valid}, critic verdict={verdict}"
             )
-        return self._create(WIKI, title, render_note(meta, body), reuse=True)
+        provenance = {
+            "critic_verdict": verdict,
+            "reviewed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "source_run_id": str(run_id or "").strip() or str(uuid4()),
+        }
+        return self._create(WIKI, title, render_note({**meta, **provenance}, body), reuse=True)
 
     def log_failure(self, title: str, meta: Mapping[str, Any], body: str) -> str:
         """Save a failure log in ``mistakes/`` and return its path in the vault."""

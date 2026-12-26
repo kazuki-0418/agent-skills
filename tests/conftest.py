@@ -1,9 +1,14 @@
-"""Shared fakes and sample data. Everything is offline: no network, no API keys, no Claude CLI."""
+"""Shared fakes and sample data.
+
+Everything is offline: no network, no API keys, no Claude CLI. Only tests marked ``integration``
+may start ``claude``.
+"""
 
 from __future__ import annotations
 
 import copy
 import subprocess
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
@@ -77,11 +82,12 @@ UNLINKED_DRAFT = draft_with(claims=[{"text": "Retries double the cost.", "eviden
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch):
+def offline(request, monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("tests must not start a subprocess")
 
-    monkeypatch.setattr(subprocess, "run", refuse)
+    if not request.node.get_closest_marker("integration"):
+        monkeypatch.setattr(subprocess, "run", refuse)
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
@@ -171,6 +177,16 @@ def seed(vault, *findings, topic=TASK, name="Seeded"):
 
 def frontmatter(path):
     return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n")[1])
+
+
+def assert_provenance(path, run_id):
+    meta = frontmatter(path)
+    assert meta["critic_verdict"] == "PASS"
+    assert meta["source_run_id"] == run_id
+    assert meta["reviewed_at"].endswith("Z")
+    reviewed_at = datetime.fromisoformat(meta["reviewed_at"])
+    assert reviewed_at.utcoffset() == timedelta(0)
+    assert abs(datetime.now(timezone.utc) - reviewed_at) < timedelta(minutes=1)
 
 
 def files(vault, folder="."):

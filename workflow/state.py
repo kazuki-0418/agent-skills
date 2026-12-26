@@ -5,6 +5,7 @@ from __future__ import annotations
 import operator
 from collections.abc import Sequence
 from typing import Annotated, Any, Literal, TypedDict
+from uuid import uuid4
 
 DEFAULT_MAX_RETRIES = 3
 
@@ -53,6 +54,7 @@ class WorkflowState(TypedDict, total=False):
     requirements: list[str]
     max_retries: int  # how many send-backs are allowed after the first attempt
 
+    run_id: str  # recorded as source_run_id in the wiki note; the same for the whole run
     topic: str  # which wiki notes to reuse
     research_questions: list[str]  # what needs evidence
 
@@ -86,6 +88,10 @@ class WorkflowState(TypedDict, total=False):
     failure_log: str | None  # vault path in mistakes/
 
 
+def ensure_run_id(run_id: str | None) -> str:
+    return (run_id or "").strip() or str(uuid4())
+
+
 def initial_state(
     task: str,
     requirements: Sequence[str] = (),
@@ -93,12 +99,14 @@ def initial_state(
     topic: str | None = None,
     research_questions: Sequence[str] | None = None,
     max_retries: int = DEFAULT_MAX_RETRIES,
+    run_id: str | None = None,
 ) -> WorkflowState:
     """Build the input state.
 
     ``topic`` defaults to the task. ``research_questions`` defaults to the
     requirements, or to the task when there are none. Pass it when some
-    requirements are style rules, which no research can answer.
+    requirements are style rules, which no research can answer. ``run_id`` is generated
+    when omitted.
     """
     if not task.strip():
         raise ValueError("task must not be empty")
@@ -113,6 +121,7 @@ def initial_state(
         task=task,
         requirements=list(requirements),
         max_retries=max_retries,
+        run_id=ensure_run_id(run_id),
         topic=(topic or "").strip() or task.strip(),
         research_questions=questions,
         wiki_result=None,

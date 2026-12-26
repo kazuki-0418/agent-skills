@@ -73,8 +73,9 @@ vault に書くのは `obsidian_write_node` だけで、実行の最後に 1 回
 | vault が使えない | 書かない | 書かない |
 
 - `wiki/` に書く条件は、`validate_schema_node` の合格と critic の `PASS` の両方。ノードと `VaultWriter.write_note()` がそれぞれ確かめる。
+- `wiki/` のノートには `critic_verdict: PASS`、`reviewed_at`（保存時の UTC 時刻）、`source_run_id`（状態の `run_id`）が必ず入る。`write_note()` が自分で付け、渡された同名の値は上書きする。`run_id` は `initial_state(run_id=...)` で指定でき、省略すると UUID になる。自動生成の `index.md` には付けない。
 - 失敗の記録は 1 回の実行につき 1 ファイル。途中の `RETRY_RESEARCH` もまとめ、理由、足りなかった項目、集めた根拠を残す。検証が根拠不足で差し戻した場合も `RETRY_RESEARCH` に数える。
-- 既存のノートは上書きしない。同じ名前があれば `-2`、`-3` を付ける。作成日以外が同じノートがすでにあれば、新しく作らない。そのため、同じトピックでも PASS した内容が変わればノートは増えていく。根拠は次回の読み込み時に重複を除いてまとめる。
+- 既存のノートは上書きしない。同じ名前があれば `-2`、`-3` を付ける。作成日、`reviewed_at`、`source_run_id` 以外が同じノートがすでにあれば、新しく作らず、最初の値を残す。`critic_verdict` などの来歴がない古いノートは別のノートとして扱う。そのため、同じトピックでも PASS した内容が変わればノートは増えていく。根拠は次回の読み込み時に重複を除いてまとめる。
 - 例外は `wiki/index.md`。`<!-- llm-wiki:start -->` と `<!-- llm-wiki:end -->` の間だけを作り直す。外側に書いた文は残る。
 - ファイル名はタイトルから作る。`/ \ : * ? " < > |` や `..` を含むタイトルは検証で落ち、writer でも取り除く。`wiki/` が vault の外へのリンクなら書かない。
 - 書きかけのファイルは残らない。一時ファイルに書き終えてから名前を付ける。ハードリンクのないファイルシステムでは直接作成するため、途中で電源が落ちると書きかけが残りうる。
@@ -99,6 +100,9 @@ evidence:
   excerpt_or_fact: Raises GraphRecursionError once the recursion limit is reached.
   verified_at: '2026-12-01'
   gap: 上限に達するとどうなるか
+critic_verdict: PASS
+reviewed_at: '2026-12-26T19:44:00Z'
+source_run_id: 3f0c8a52-6a1e-4c1b-9d57-0b8f2f3f7c11
 ---
 ```
 
@@ -145,11 +149,20 @@ uv pip install --python .venv/bin/python --group dev
 
 ネットワーク、API キー、`claude` は不要。vault は pytest の `tmp_path` に作る。
 
+本物の critic を呼ぶテストは既定では動かない。動かすときは次のとおり。Claude Code のログインが必要で、サブスクリプションの利用枠を消費する。
+
+```bash
+.venv/bin/pytest -v -m integration
+```
+
+判定、理由、モデル、所要時間は `/workspace/langgraph-critic/integration-test-log.json` に残る。場所は環境変数 `CRITIC_INTEGRATION_LOG` で変えられる。
+
 | ファイル | 内容 | 必須ケース |
 |---|---|---|
 | `tests/test_graph_routing.py` | ルーティング、再試行の上限、コマンドライン | 1〜5 |
 | `tests/test_obsidian_integration.py` | vault の読み書き | 6〜11 |
 | `tests/test_critic_schema.py` | critic、スキーマ、根拠 | 12〜13 |
+| `tests/test_critic_integration.py` | 本物の critic の判定（`integration`） | なし |
 
 必須ケースのテスト名は `test_case_01_...` から `test_case_13_...`。1 件だけ動かすには `.venv/bin/pytest -v -k case_04`。共通のデータと偽のエージェントは `tests/conftest.py` にある。
 
