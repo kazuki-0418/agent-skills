@@ -2,3 +2,8 @@
 *.swp
 .idea/
 .vscode/
+__pycache__/
+.venv/
+.pytest_cache/
+# Default vault of `python -m workflow`
+/vault/

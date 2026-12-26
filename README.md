@@ -29,6 +29,8 @@ Edit procedure text here only. `~/.claude/skills/` and `~/.claude/agents/` are s
 | `.cursor/agents/ad-copy-auditor.md` | Scores ad copy. Does not rewrite |
 | `.cursor/agents/buzzy-prompt-auditor.md` | Scores prompts and outputs. Does not rewrite |
 | `.cursor/agents/copy-auditor.md` | Scores LP / sales copy across four lenses. Does not rewrite |
+| `workflow/` | LangGraph quality loop: load an Obsidian vault, research only the gaps, generate, validate, critic (`critic_reviewer` skill), save on PASS. See [workflow/README.md](workflow/README.md) |
+| `integrations/obsidian/` | Vault reader and writer used by `workflow/` |
 | `knowledge/` | Facts and decisions. No procedures |
 
 Kivori-specific release steps do not live here. Those stay in the Kivori repo at `.claude/skills/kivori-release/`.

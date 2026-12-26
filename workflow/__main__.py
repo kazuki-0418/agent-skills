@@ -1,0 +1,68 @@
+"""Run the sample domain: ``python -m workflow "task" -r "requirement"``. Calls the Claude CLI."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from . import build_graph, initial_state
+from ._critic import CriticError
+from .nodes import ResearchError
+from .state import DEFAULT_MAX_RETRIES
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m workflow", description=__doc__)
+    parser.add_argument("task")
+    parser.add_argument("-r", "--requirement", action="append", default=[], help="repeatable")
+    parser.add_argument(
+        "-q", "--question", action="append", help="what needs evidence; repeatable (default: the requirements)"
+    )
+    parser.add_argument("--topic", help="wiki topic to reuse (default: the task)")
+    parser.add_argument(
+        "--vault",
+        default=os.environ.get("LLM_WIKI_VAULT") or "vault",
+        help="existing Obsidian vault directory (default: $LLM_WIKI_VAULT or ./vault)",
+    )
+    parser.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES)
+    args = parser.parse_args(argv)
+    try:
+        state = initial_state(
+            args.task,
+            args.requirement,
+            topic=args.topic,
+            research_questions=args.question,
+            max_retries=args.max_retries,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    try:
+        for update in build_graph(vault=args.vault).stream(state, stream_mode="updates"):
+            for node, change in update.items():
+                state.update(change)
+                print(f"[{node}] {change['history'][-1]['detail']}", file=sys.stderr)
+    except (CriticError, ResearchError) as exc:  # Claude CLI failures in research and generation
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    keys = (
+        "outcome",
+        "saved_note",
+        "failure_log",
+        "vault_error",
+        "draft",
+        "critic_review",
+        "wiki_result",
+        "research_skipped",
+        "retry_count",
+        "needs_human_review",
+        "human_review_reason",
+    )
+    print(json.dumps({key: state.get(key) for key in keys}, ensure_ascii=False, indent=2))
+    return 1 if state["needs_human_review"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -29,6 +29,8 @@ Claude Code / Cursor / Grok Bot が同じ手順を読むための正本。
 | `.cursor/agents/ad-copy-auditor.md` | 台本の採点役。書き直さない |
 | `.cursor/agents/buzzy-prompt-auditor.md` | プロンプト / 生成物の採点役。書き直さない |
 | `.cursor/agents/copy-auditor.md` | LP / セールスコピーを4レンズで採点。書き直さない |
+| `workflow/` | Obsidian の読み込み・不足分の調査・生成・検証・批評を回し、PASS したものだけ保存する LangGraph テンプレート（`critic_reviewer` スキルを使う）。[workflow/README.md](workflow/README.md) |
+| `integrations/obsidian/` | `workflow/` が使う vault の読み書き |
 | `knowledge/` | 事実・決定。手順は置かない |
 
 Kivori 固有のリリース手順はここには置かない。それは Kivori リポジトリの `.claude/skills/kivori-release/`。

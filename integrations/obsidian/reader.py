@@ -1,0 +1,196 @@
+"""Read and search a vault: ``wiki/``, ``playbooks/``, ``mistakes/`` and ``AGENTS.md``.
+
+One bad note never stops a run: it is skipped or read as raw text. Only a vault that
+cannot be used at all raises, and always as ``VaultError``.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from .common import AGENTS, INDEX, MISTAKES, PLAYBOOKS, WIKI, check_access, normalize, split_frontmatter
+
+logger = logging.getLogger(__name__)
+
+Kind = Literal["wiki", "agents", "playbooks", "mistakes"]
+_FOLDERS: dict[Kind, str] = {"wiki": WIKI, "playbooks": PLAYBOOKS, "mistakes": MISTAKES}
+
+# Characters, not tokens: roughly 3,000 tokens of English, or up to 12,000 of Japanese.
+DEFAULT_MAX_CHARS = 12_000
+MAX_FILE_CHARS = 1_000_000
+_TRIMMED = "\n…[trimmed]"
+# Share of the search terms a note must contain to count as related.
+_MIN_RELEVANCE = 0.5
+
+
+@dataclass(frozen=True)
+class VaultNote:
+    path: str  # relative to the vault, with "/" separators
+    kind: Kind
+    topic: str
+    aliases: list[str]
+    evidence: list[Any]  # as stored, possibly hand-edited: validate before use
+    meta: dict[str, Any]
+    body: str
+
+    @property
+    def links(self) -> list[str]:
+        """Targets of the [[wikilinks]] in the body."""
+        return [target.strip() for target in re.findall(r"\[\[([^\]|#]+)", self.body)]
+
+    def covers(self, topic: str) -> bool:
+        """Exact match, ignoring case, width and spacing.
+
+        A loose match could reuse evidence about something else.
+        """
+        return normalize(topic) in map(normalize, (self.topic, *self.aliases))
+
+
+def _scalar_texts(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else [value]
+    return [str(item) for item in items if isinstance(item, (str, int, float, date)) and str(item).strip()]
+
+
+def _dates_to_text(item: Any) -> Any:
+    """YAML turns an unquoted 2026-12-01 into a date; evidence stores text."""
+    if not isinstance(item, dict):
+        return item
+    return {k: v.isoformat() if isinstance(v, (date, datetime)) else v for k, v in item.items()}
+
+
+def _terms(text: str) -> set[str]:
+    """Search terms: ASCII words, and character pairs for scripts written without spaces."""
+    terms = set()
+    for run in re.findall(r"[a-z0-9]+|[^\W\x00-\x7f]+", normalize(text)):
+        if run.isascii():
+            terms |= {run} if len(run) > 2 else set()
+        else:
+            terms |= {run[i : i + 2] for i in range(max(len(run) - 1, 1))}
+    return terms
+
+
+def _relevance(note: VaultNote, queries: Sequence[str]) -> float:
+    if any(note.covers(query) for query in queries):
+        return 1.0
+    text = normalize(f"{note.path} {note.topic} {note.body}")
+    shares = [sum(term in text for term in terms) / len(terms) for terms in map(_terms, queries) if terms]
+    return max(shares, default=0.0)
+
+
+def _trim(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= len(_TRIMMED):
+        return text[:limit]
+    return text[: limit - len(_TRIMMED)] + _TRIMMED
+
+
+class VaultReader:
+    def __init__(self, root: str | Path, max_chars: int = DEFAULT_MAX_CHARS) -> None:
+        if max_chars < 1:
+            raise ValueError("max_chars must be positive")
+        self.root = Path(root).expanduser()
+        self.max_chars = max_chars
+
+    def check(self) -> None:
+        check_access(self.root, _FOLDERS.values(), os.R_OK | os.X_OK)
+
+    # --- Notes ---
+
+    def _paths(self, kind: Kind) -> Iterator[Path]:
+        if kind == "agents":
+            paths = [self.root / AGENTS]
+        else:
+            paths = []
+            for folder, subfolders, names in os.walk(
+                self.root / _FOLDERS[kind], onerror=lambda exc: logger.info("skipped folder: %s", exc)
+            ):
+                subfolders[:] = [name for name in subfolders if not name.startswith(".")]  # .obsidian, .trash
+                paths += [Path(folder, n) for n in names if n.endswith(".md") and not n.startswith(".")]
+        index = self.root / WIKI / INDEX
+        real_root = self.root.resolve()
+        for path in sorted(paths):
+            if path != index and path.is_file() and path.resolve().is_relative_to(real_root):
+                yield path
+
+    def _read(self, path: Path, kind: Kind) -> VaultNote | None:
+        relative = path.relative_to(self.root).as_posix()
+        try:
+            with open(path, encoding="utf-8", errors="replace") as file:
+                text = file.read(MAX_FILE_CHARS)
+        except OSError as exc:
+            logger.warning("skipped unreadable note %s: %s", relative, exc)
+            return None
+        if not text.strip():
+            return None
+        try:
+            meta, body = split_frontmatter(text)
+        except ValueError as exc:
+            logger.warning("reading %s as raw text: %s", relative, exc)
+            meta, body = {}, text
+        evidence = meta.get("evidence")
+        return VaultNote(
+            path=relative,
+            kind=kind,
+            topic=next(iter(_scalar_texts(meta.get("topic"))), path.stem),
+            aliases=_scalar_texts(meta.get("aliases")),
+            evidence=[_dates_to_text(item) for item in evidence] if isinstance(evidence, list) else [],
+            meta=meta,
+            body=body,
+        )
+
+    def notes(self, kind: Kind) -> list[VaultNote]:
+        return [note for path in self._paths(kind) if (note := self._read(path, kind))]
+
+    def find(self, topic: str) -> list[VaultNote]:
+        """Wiki notes about exactly this topic."""
+        return [note for note in self.notes("wiki") if note.covers(topic)]
+
+    def has_source(self, source: str, *, topic: str) -> bool:
+        """Whether a vault path can back a claim: a real file that is neither the topic's own note,
+        the index, nor a failure log."""
+        try:
+            root = self.root.resolve()
+            target = (self.root / source.partition("#")[0]).resolve()
+            if not target.is_file() or not target.is_relative_to(root):
+                return False
+            mistakes = (root / MISTAKES).resolve()  # may itself be a symlink
+        except (OSError, ValueError):
+            return False
+        own = {(self.root / path).resolve() for path in (f"{WIKI}/{INDEX}", *(n.path for n in self.find(topic)))}
+        return target not in own and not target.is_relative_to(mistakes)
+
+    # --- Context ---
+
+    def load_context(self, topic: str, queries: Sequence[str] = ()) -> list[dict[str, str]]:
+        """Background for the agents, whose contents add up to at most ``max_chars``.
+
+        Priority: the topic's wiki notes, AGENTS.md, playbooks, related mistakes, related wiki
+        notes. One note may use a third of the budget, so a huge one cannot crowd out the rest.
+        """
+        searches = [topic, *queries]
+        ranked: list[tuple[int, float, VaultNote]] = []
+        for kind in ("wiki", "agents", "playbooks", "mistakes"):
+            for note in self.notes(kind):
+                score = _relevance(note, searches)
+                if kind in ("wiki", "mistakes") and score < _MIN_RELEVANCE:
+                    continue
+                own = kind == "wiki" and note.covers(topic)
+                priority = 0 if own else {"agents": 1, "playbooks": 2, "mistakes": 3, "wiki": 4}[kind]
+                ranked.append((priority, -score, note))
+        ranked.sort(key=lambda item: item[:2])  # stable, so ties stay in path order
+
+        context, remaining = [], self.max_chars
+        for _, _, note in ranked:
+            content = _trim(note.body.strip(), min(remaining, max(self.max_chars // 3, 1)))
+            if content:
+                context.append({"path": note.path, "kind": note.kind, "content": content})
+                remaining -= len(content)
+        return context
