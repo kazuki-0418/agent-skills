@@ -1,6 +1,6 @@
 # workflow
 
-Obsidian 読み込み → 不足分の調査 → 生成 → 検証 → 批評 → Obsidian 書き込みを回す、ドメイン非依存の LangGraph テンプレート。サンプルのドメインは技術記事ブリーフ。
+Obsidian 読み込み → 不足分の調査 → 生成 → 検証 → 批評 → Obsidian 書き込みを回す、ドメイン非依存の LangGraph テンプレート。ドメインは技術記事ブリーフ（既定のサンプル）と canpitch のリール台本。
 
 ```
 START → obsidian_load_node ─ 不足あり → research_node → generate_node → validate_schema_node → critic_review_node → obsidian_write_node → END
@@ -21,7 +21,8 @@ START → obsidian_load_node ─ 不足あり → research_node → generate_nod
 | ファイル | 役割 |
 |---|---|
 | `state.py` | 状態の定義と `initial_state()` |
-| `schemas.py` | `Evidence` / `Finding` / `ObsidianMetadata` / `DraftModel` / `DomainSpec` と、サンプルの `TECHNICAL_ARTICLE` |
+| `schemas.py` | `Evidence` / `Finding` / `ObsidianMetadata` / `DraftModel` / `DomainSpec` 、サンプルの `TECHNICAL_ARTICLE`、`DOMAINS` / `get_domain()` |
+| `domains/canpitch_reel.py` | canpitch リール台本の `CANPITCH_REEL_SCRIPT` |
 | `nodes.py` | 6 つのノード。ルーティングの判断と `retry_count` の加算 |
 | `notes.py` | 結果をノート（frontmatter と本文）に組み立てる |
 | `graph.py` | `build_graph()` |
@@ -164,6 +165,7 @@ uv pip install --python .venv/bin/python --group dev
 | `tests/test_graph_routing.py` | ルーティング、再試行の上限、コマンドライン | 1〜5 |
 | `tests/test_obsidian_integration.py` | vault の読み書き | 6〜11 |
 | `tests/test_critic_schema.py` | critic、スキーマ、根拠 | 12〜13 |
+| `tests/test_canpitch_reel_domain.py` | canpitch リール台本のドメイン、`--domain` | なし |
 | `tests/test_critic_integration.py` | 本物の critic の判定（`integration`） | なし |
 
 必須ケースのテスト名は `test_case_01_...` から `test_case_13_...`。1 件だけ動かすには `.venv/bin/pytest -v -k case_04`。共通のデータと偽のエージェントは `tests/conftest.py` にある。
@@ -183,9 +185,23 @@ mkdir -p vault
 
 終了コードは、PASS が 0、人の確認が必要なら 1、実行エラーが 2。保存先は出力の `saved_note` と `failure_log` に出る。
 
+### canpitch のリール台本
+
+`--domain` でドメインを選ぶ。省略すると `technical_article`。
+
+```bash
+.venv/bin/python -m workflow "英語会議で急に振られて固まる人向けのリール台本" --domain canpitch_reel \
+  -q "英語会議で急に振られて困った当事者の一次発言" -q "考える時間を作るビジネス英語の言い回し" \
+  --topic "canpitch 急に振られる" --vault vault
+```
+
+- コードで落とす表現は、「AI面接練習アプリ」「日本語なら言えるんだけどな」、`closing_line` の「〜しておく」「〜しておこう」とアプリ名、会議の練習がもう使えるという書き方。どれも生成し直しになる。根拠の不足は調査し直しになる。
+- 推測表現を調べるのは `target_pain`、`claims`、`evidence` の `claim` だけ。原文どおりのフックにある「たぶん」や、セリフの "I think" は通る。
+- 既定の researcher は Web だけを調べ、vault のファイルは開かない。集めてある一次発言を根拠に使うには、同じ `topic` の `wiki/` ノートの frontmatter に `evidence` として書く。`source` は投稿の URL か、vault にある `wiki/voc-bank.md` のようなパス。
+
 ## ドメインを差し替える
 
-`DraftModel` を継承して `DomainSpec` を作り、`build_graph` に渡す。`title`、`tags`、`created`、`wikilinks`、`evidence`、`claims` は `DraftModel` から引き継ぐ。ノードとグラフは変更しない。
+`DraftModel` を継承して `DomainSpec` を作り、`build_graph` に渡す。`title`、`tags`、`created`、`wikilinks`、`evidence`、`claims` は `DraftModel` から引き継ぐ。ノードとグラフは変更しない。`--domain` で選べるようにするには、`schemas.py` の `DOMAINS` に加える。
 
 ```python
 from typing import ClassVar

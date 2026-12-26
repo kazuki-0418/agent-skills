@@ -330,3 +330,24 @@ TECHNICAL_ARTICLE = DomainSpec(
         "Each key takeaway follows from a section body rather than introducing a new claim.",
     ),
 )
+
+
+# --------------------------------------------------------------------------
+# Registry
+# --------------------------------------------------------------------------
+
+# Imported down here because a domain module builds on the classes above.
+from .domains.canpitch_reel import CANPITCH_REEL_SCRIPT, CanpitchReelScriptDraft, ReelBeat  # noqa: E402, F401
+
+# The names that ``python -m workflow --domain`` accepts.
+DOMAINS: dict[str, DomainSpec] = {
+    "technical_article": TECHNICAL_ARTICLE,
+    "canpitch_reel": CANPITCH_REEL_SCRIPT,
+}
+
+
+def get_domain(name: str) -> DomainSpec:
+    try:
+        return DOMAINS[name]
+    except KeyError:
+        raise ValueError(f"unknown domain {name!r}: choose from {', '.join(sorted(DOMAINS))}") from None
