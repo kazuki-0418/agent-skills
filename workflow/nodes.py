@@ -16,7 +16,14 @@ from pydantic import ValidationError
 from integrations.obsidian import VaultError, VaultReader, VaultWriter
 from integrations.obsidian.common import rendering_problem
 
-from ._critic import CriticError, CriticReview, CriticReviewer, find_speculation, parse_review
+from ._critic import (
+    DEFAULT_SPECULATIVE_WORDS,
+    CriticError,
+    CriticReview,
+    CriticReviewer,
+    find_speculation,
+    parse_review,
+)
 from .defaults import ClaudeCodeGenerator, ClaudeCodeResearcher
 from .notes import compose_failure, compose_note
 from .schemas import TECHNICAL_ARTICLE, DomainSpec, Finding, ResearchResult, is_url, normalize
@@ -116,7 +123,9 @@ def _screen(
         except ValidationError as exc:
             rejected.append(_describe(exc))
             continue
-        if find_speculation(finding.claim, domain.draft_model.speculative_words):
+        # A domain may empty the list for its drafts. Evidence claims state facts in every domain.
+        words = domain.draft_model.speculative_words or DEFAULT_SPECULATIVE_WORDS
+        if find_speculation(finding.claim, words):
             rejected.append(f'speculative claim "{finding.claim}"')
         elif not is_url(finding.source) and not (reader and reader.has_source(finding.source, topic=topic)):
             rejected.append(f"{finding.source[:200]} is not another note in the vault")

@@ -127,7 +127,7 @@ def test_forbidden_phrases_regenerate(phrase, place):
 
 def test_forbidden_phrase_inside_a_verbatim_excerpt_is_the_sources_own():
     quoted = {**VOC, "excerpt_or_fact": "日本語なら言えるんだけどな"}
-    assert CANPITCH_REEL_SCRIPT.check_draft(reel_with(evidence=[quoted])) == []
+    assert CANPITCH_REEL_SCRIPT.check_draft(reel_with(evidence=[VOC, quoted])) == []
 
 
 @pytest.mark.parametrize(
@@ -265,6 +265,29 @@ def test_vault_path_only_evidence_is_accepted(vault):
     )
     assert result["outcome"] == "PASS"
     assert frontmatter(vault / result["saved_note"])["sources"] == [source]
+
+
+def test_default_critic_gets_the_domains_hedge_list(monkeypatch):
+    """Without the wiring in critic_review_node, the hook's たぶん would send the draft to research."""
+    from critic_reviewer.critic import ClaudeCodeCLIBackend
+
+    monkeypatch.setattr(ClaudeCodeCLIBackend, "review", lambda self, **_: PASS)
+    hook = "たぶん一番よく使う一言が、出なかった"
+    voc = {**VOC, "excerpt_or_fact": hook}
+    result, _ = run_reel(
+        drafts=(reel_with(hook_line=hook, evidence=[voc]),),
+        researches=(research("notes", finding(**voc)),),
+        critic=None,
+        max_retries=0,
+    )
+    assert result["outcome"] == "PASS"
+
+
+def test_hedged_research_evidence_is_not_collected(vault):
+    hedged = finding(**{**VOC, "claim": "多くの人はたぶん固まる", "source": "https://example.com/voc/2"})
+    result, _ = run_reel(vault=vault, researches=(research("notes", VOC_FINDING, hedged),))
+    assert result["outcome"] == "PASS"
+    assert [item["source"] for item in result["evidence"]] == [VOC["source"]]
 
 
 # --- Full graph -----------------------------------------------------------
