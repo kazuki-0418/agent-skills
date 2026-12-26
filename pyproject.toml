@@ -1,0 +1,23 @@
+[project]
+name = "agent-skills-workflow"
+version = "0.1.0"
+description = "Obsidian load -> research -> generate -> validate -> critic -> Obsidian write loop (LangGraph x Pydantic AI)"
+requires-python = ">=3.11"
+dependencies = [
+    "langgraph>=1.0,<2",
+    "pydantic>=2.12,<3",
+    "pydantic-ai>=2.0,<3",
+    "pyyaml>=6,<7",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+# Run from a checkout; there is nothing to build or publish.
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# "." -> `workflow` and `integrations`, ".cursor/skills" -> `critic_reviewer.critic`
+pythonpath = [".", ".cursor/skills"]
