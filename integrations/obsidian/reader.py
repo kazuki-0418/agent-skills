@@ -161,10 +161,11 @@ class VaultReader:
             target = (self.root / source.partition("#")[0]).resolve()
             if not target.is_file() or not target.is_relative_to(root):
                 return False
+            mistakes = (root / MISTAKES).resolve()  # may itself be a symlink
         except (OSError, ValueError):
             return False
         own = {(self.root / path).resolve() for path in (f"{WIKI}/{INDEX}", *(n.path for n in self.find(topic)))}
-        return target not in own and not target.is_relative_to(root / MISTAKES)
+        return target not in own and not target.is_relative_to(mistakes)
 
     # --- Context ---
 

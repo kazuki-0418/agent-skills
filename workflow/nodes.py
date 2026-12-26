@@ -8,6 +8,7 @@ Only ``obsidian_write_node`` writes to the vault.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -131,20 +132,26 @@ def _merge(findings: Iterable[Finding]) -> list[Finding]:
     merged: dict[tuple[str, str, str], Finding] = {}
     for finding in findings:
         known = merged.get(finding.key)
-        if known is None or finding.verified_at >= known.verified_at:
+        if known is None or _verified_on(finding) >= _verified_on(known):
             merged[finding.key] = finding
     return list(merged.values())
 
 
+def _verified_on(finding: Finding) -> datetime:
+    """``verified_at`` as a moment in time. A value without an offset is read as UTC."""
+    moment = datetime.fromisoformat(finding.verified_at)
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
 def _fit(findings: Sequence[Finding], questions: Sequence[str], budget: int) -> list[Finding]:
-    """Keep whole items while they fit, those that answer a question first."""
+    """Keep every whole item that still fits, those that answer a question first."""
     wanted = set(map(normalize, questions))
     kept = []
     for finding in sorted(findings, key=lambda finding: normalize(finding.gap) not in wanted):
-        budget -= sum(map(len, finding.model_dump().values()))
-        if budget < 0:
-            break
-        kept.append(finding)
+        size = sum(map(len, finding.model_dump().values()))
+        if size <= budget:
+            budget -= size
+            kept.append(finding)
     return kept
 
 

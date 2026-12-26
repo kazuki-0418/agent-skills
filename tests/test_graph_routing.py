@@ -264,6 +264,42 @@ def test_evidence_problem_outranks_a_format_problem():
     assert steps(result)[2]["next"] == R
 
 
+CLAIM = VALID_DRAFT["claims"][0]
+MISSHAPEN_DRAFTS = {
+    "extra field in claim": draft_with(claims=[{**CLAIM, "note": "x"}]),
+    "extra field in evidence": draft_with(evidence=[{**EVIDENCE, "note": "x"}]),
+    "claim text of wrong type": draft_with(claims=[{**CLAIM, "text": 123}]),
+    "ref of wrong type": draft_with(claims=[{**CLAIM, "evidence_refs": ["0"]}]),
+    "source of wrong type": draft_with(evidence=[{**EVIDENCE, "source": 5}]),
+    "evidence not a list": draft_with(evidence="https://example.com/langgraph"),
+    "claim not an object": draft_with(claims=["Retries stop."]),
+    "blank claim text": draft_with(claims=[{**CLAIM, "text": " "}]),
+    "claim without text": draft_with(claims=[{"evidence_refs": [0]}]),
+    "malformed date": draft_with(evidence=[{**EVIDENCE, "verified_at": "yesterday"}]),
+}
+
+
+@pytest.mark.parametrize("draft", MISSHAPEN_DRAFTS.values(), ids=MISSHAPEN_DRAFTS.keys())
+def test_misshapen_claims_or_evidence_are_regenerated_not_researched(draft):
+    result, fakes = run(drafts=(draft, VALID_DRAFT))
+    assert visits(result) == [R, G, V, G, V, C]
+    assert len(fakes["researcher"].calls) == 1
+
+
+def test_missing_evidence_outranks_a_misshapen_field_and_only_it_becomes_a_gap():
+    draft = draft_with(
+        claims=[{"text": "Retries double the cost.", "evidence_refs": []}],
+        evidence=[{**EVIDENCE, "note": "x"}],
+    )
+    result, fakes = run(drafts=(draft, VALID_DRAFT))
+    assert steps(result)[2]["next"] == R
+    (gap,) = fakes["researcher"].calls[1][0][0]["research_gaps"]
+    assert "Retries double the cost." in gap
+    # The generator still hears about the shape error.
+    errors = fakes["generator"].calls[1][0][0]["validation_errors"]
+    assert any(error.startswith("evidence.0.note") for error in errors)
+
+
 @pytest.mark.parametrize(
     ("draft", "text"), [(HEDGED_DRAFT, HEDGED), (UNLINKED_DRAFT, "Retries double the cost.")]
 )

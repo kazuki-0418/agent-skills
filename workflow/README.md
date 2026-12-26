@@ -123,6 +123,8 @@ source_run_id: 3f0c8a52-6a1e-4c1b-9d57-0b8f2f3f7c11
 
 - `Evidence` は `claim`、`source`、`excerpt_or_fact`、`verified_at` がすべて必須で、空欄は不可。`source` は http(s) の URL か、vault のルートから見た `.md` への相対パス（`wiki/note.md` など）。vault パスは実在を確かめる。同じトピックのノート、`index.md`、`mistakes/` は根拠に使えない。
 - どのドラフトも `evidence` と `claims` を持つ。`claims[].evidence_refs` は `evidence` の位置（0 始まり）を指す。
+- 技術記事ブリーフの `references` には、`evidence` の `source` をそのまま書く。http(s) の URL でも vault パスでもよい。vault パスの代わりの URL は作らない。各項目が `evidence` の `source` にあるかは critic が確かめる。
+- 根拠が足りない違反（根拠や `claims` の欠落、紐付けの欠落や誤り、根拠の空欄、場所を特定できない `source`、推測の表現）は調査し直す。余分な項目、型違い、空の claim の文、日付の書き方などの形の誤りは、生成し直す。両方あるときは調査し直す。
 - ドラフトに載せられるのは、調査か wiki で集めた根拠だけ。出典を創作すると検証で落ちる。
 - 「おそらく」「たぶん」「と思われる」、probably、maybe、I guess などは検証で落ちる。引用（`excerpt_or_fact`）の中は対象外。一覧は `critic.py` の `DEFAULT_SPECULATIVE_WORDS`。ドメインごとに変えるには、`DraftModel` の `speculative_words` を上書きする。
 - 同じ検査を critic の判定のあとにもコードで行い、違反があれば PASS と `RETRY_GENERATE` を `RETRY_RESEARCH` に変える。

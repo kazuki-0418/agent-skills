@@ -412,6 +412,27 @@ def test_evidence_accepts_urls_and_vault_paths(source):
     assert Evidence(**{**EVIDENCE, "source": source}).source == source
 
 
+def test_a_draft_backed_only_by_vault_notes_can_list_them_as_references(vault):
+    source = "wiki/Limits.md#Top"
+    put(vault, "wiki/Limits.md", "The limit is 25.")
+    seed(vault, finding(source=source))
+    draft = draft_with(evidence=[{**EVIDENCE, "source": source}], references=[source])
+
+    result, fakes = run(vault=vault, drafts=(draft,), max_retries=0)
+
+    assert result["outcome"] == "PASS"
+    material = fakes["critic"].calls[0][1]
+    assert set(material["draft"]["references"]) <= {item["source"] for item in material["evidence"]}
+    # The critic is told that such a reference is as good as a URL.
+    (rule,) = [item for item in material["domain_criteria"] if "`references`" in item]
+    assert "vault path" in rule and "source of an evidence item" in rule
+
+
+@pytest.mark.parametrize("reference", ["not a url", "/etc/passwd.md", "../outside.md", "ftp://example.com/a"])
+def test_references_must_be_locatable_sources(reference):
+    assert "references.0" in "; ".join(TECHNICAL_ARTICLE.validate_draft(draft_with(references=[reference])))
+
+
 @pytest.mark.parametrize("verified_at", ["yesterday", "2026-13-01", "12/01/2026"])
 def test_evidence_rejects_invalid_dates(verified_at):
     with pytest.raises(ValidationError):

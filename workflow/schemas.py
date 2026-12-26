@@ -7,7 +7,15 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from integrations.obsidian.common import filename_problem, is_url, is_vault_path, normalize
@@ -20,6 +28,12 @@ from ._critic import DEFAULT_SPECULATIVE_WORDS, contains_word, find_speculation,
 
 
 NonBlank = Annotated[str, Field(min_length=1)]
+
+
+def _locatable(value: str) -> str:
+    if not (is_url(value) or is_vault_path(value)):
+        raise ValueError("source must be an http(s) URL or a relative vault path ending in .md")
+    return value
 
 
 class Evidence(BaseModel):
@@ -35,9 +49,7 @@ class Evidence(BaseModel):
     @field_validator("source")
     @classmethod
     def _source_is_locatable(cls, value: str) -> str:
-        if not (is_url(value) or is_vault_path(value)):
-            raise ValueError("source must be an http(s) URL or a relative vault path ending in .md")
-        return value
+        return _locatable(value)
 
     @field_validator("verified_at")
     @classmethod
@@ -188,6 +200,25 @@ def _unsupported_texts(error: Any, draft: Any) -> list[str]:
     return []
 
 
+def _lacks_evidence(error: Any) -> bool:
+    """Whether only research can fix this validation error.
+
+    Anything else, such as an extra field, a wrong type or a blank claim, is a matter of
+    form that the generator can fix by writing the draft again.
+    """
+    kind = error["type"]
+    if kind in ("evidence_link", "speculation"):
+        return True
+    match error["loc"]:
+        case ("evidence",) | ("claims",) | ("claims", _, "evidence_refs"):
+            return kind in ("missing", "too_short")
+        case ("claims", _, "evidence_refs", _):
+            return kind == "greater_than_equal"  # a negative position points at nothing
+        case ("evidence", _, field):
+            return kind in ("missing", "string_too_short") or (field == "source" and kind == "value_error")
+    return False
+
+
 def _to_gaps(texts: Sequence[str]) -> tuple[str, ...]:
     return tuple(f'Find evidence for, or correct: "{text}"' for text in texts)
 
@@ -214,8 +245,7 @@ class DomainSpec:
             return [
                 DraftIssue(
                     message=f"{'.'.join(map(str, error['loc'])) or 'draft'}: {error['msg']}",
-                    needs_research=error["type"] in ("evidence_link", "speculation")
-                    or error["loc"][:1] in (("evidence",), ("claims",)),
+                    needs_research=_lacks_evidence(error),
                     gaps=_to_gaps(_unsupported_texts(error, draft)),
                 )
                 for error in exc.errors(include_url=False)
@@ -267,7 +297,9 @@ class TechnicalArticleBrief(DraftModel):
     key_takeaways: list[Annotated[str, Field(min_length=10, max_length=200)]] = Field(
         min_length=2, max_length=7
     )
-    references: list[Annotated[str, Field(pattern=r"^https?://[^\s/]+\S*$")]] = Field(min_length=1)
+    references: list[Annotated[str, AfterValidator(_locatable)]] = Field(
+        min_length=1, description="Sources of evidence items: each an http(s) URL or a vault path"
+    )
 
     @field_validator("sections")
     @classmethod
@@ -287,11 +319,13 @@ TECHNICAL_ARTICLE = DomainSpec(
     ),
     generation_guidelines=(
         "Write for working engineers. Lead with the problem, then the approach, then its limits. "
-        "Use only facts and URLs found in the evidence."
+        "Use only facts and sources found in the evidence. A source is a URL or a vault path: "
+        "list it in references exactly as the evidence has it, and never make up a URL for a vault path."
     ),
     critic_criteria=(
         "The stated audience could act on the brief without looking up undefined terms.",
-        "Every URL in `references` is the source of an evidence item and supports a claim in the brief.",
+        "Every entry in `references`, whether a URL or a vault path, is the source of an evidence item "
+        "and supports a claim in the brief.",
         "At least one section states a limitation, trade-off, or failure mode of the approach.",
         "Each key takeaway follows from a section body rather than introducing a new claim.",
     ),

@@ -16,7 +16,8 @@ from conftest import (
 from integrations.obsidian import UnverifiedWriteError, VaultError, VaultReader, VaultWriter
 from integrations.obsidian.reader import MAX_FILE_CHARS
 from workflow import TECHNICAL_ARTICLE, build_graph, initial_state
-from workflow.nodes import obsidian_write_node
+from workflow.nodes import _fit, _merge, obsidian_write_node
+from workflow.schemas import Finding
 
 NOTE = f"{VALID_DRAFT['title']}.md"
 APPROVED = {"schema_valid": True, "verdict": "PASS"}
@@ -205,6 +206,26 @@ def test_case_09_symlinked_wiki_folder_cannot_escape(tmp_path, vault):
         save(vault)
     assert run(vault=vault)[0]["outcome"] == "ESCALATE_HUMAN"
     assert list(outside.iterdir()) == []
+
+
+def test_index_update_refuses_a_wiki_folder_that_leads_outside(tmp_path, vault):
+    outside = tmp_path / "outside"
+    index = put(outside, "index.md", "Not part of the vault\n")
+    (vault / "wiki").symlink_to(outside)
+    with pytest.raises(VaultError, match="leads outside the vault"):
+        VaultWriter(vault).update_index()
+    assert list(outside.iterdir()) == [index]
+    assert index.read_text(encoding="utf-8") == "Not part of the vault\n"
+
+
+def test_failure_logs_behind_a_symlinked_mistakes_folder_are_not_evidence(vault):
+    put(vault, "logs/failure.md", "What went wrong.")
+    put(vault, "notes/fact.md", "A fact.")
+    (vault / "mistakes").symlink_to(vault / "logs")
+    reader = VaultReader(vault)
+    assert not reader.has_source("mistakes/failure.md", topic=TASK)
+    assert not reader.has_source("logs/failure.md", topic=TASK)
+    assert reader.has_source("notes/fact.md", topic=TASK)
 
 
 def test_reader_ignores_files_linked_from_outside(tmp_path, vault):
@@ -560,6 +581,35 @@ def test_newer_verification_replaces_the_older_one(vault):
     seed(vault, finding(verified_at="2026-12-05"), name="a")
     seed(vault, finding(verified_at="2026-11-01"), name="b")
     assert run(vault=vault)[0]["evidence"] == [finding(verified_at="2026-12-05")]
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("20260101", "2026-12-05"),
+        ("2026-12-05T23:00:00+09:00", "2026-12-05T20:00:00Z"),
+        ("2026-12-04", "2026-12-05T10:00:00+09:00"),
+        ("2026-12-05", "2026-12-05T10:00:00Z"),
+    ],
+    ids=["compact date", "offsets", "date and offset time", "same day"],
+)
+@pytest.mark.parametrize("newer_first", [True, False])
+def test_verification_dates_are_compared_as_dates(older, newer, newer_first):
+    findings = [Finding.model_validate(finding(verified_at=value)) for value in (older, newer)]
+    if newer_first:
+        findings.reverse()
+    assert [item.verified_at for item in _merge(findings)] == [newer]
+
+
+def test_evidence_that_does_not_fit_does_not_hide_what_comes_after():
+    def item(name, size, gap=FAILURE_MODES):
+        return Finding.model_validate(finding(gap, claim=name, excerpt_or_fact="x" * size))
+
+    small, huge, later, last = item("a", 10, "other"), item("b", 5000), item("c", 10), item("d", 10, "other")
+    budget = sum(sum(map(len, kept.model_dump().values())) for kept in (later, small, last))
+    # Answers to a question still come first, and the order is otherwise unchanged.
+    assert _fit([small, huge, later, last], [FAILURE_MODES], budget) == [later, small, last]
+    assert _fit([small, huge, later, last], [FAILURE_MODES], budget - 1) == [later, small]
 
 
 def test_research_questions_and_topic_separate_facts_from_style_rules(vault):

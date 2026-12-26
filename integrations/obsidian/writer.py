@@ -146,6 +146,7 @@ class VaultWriter:
 
     def update_index(self) -> None:
         """List every evidenced wiki note in ``wiki/index.md``. Text outside the markers is kept."""
+        check_access(self.root, (WIKI,), os.W_OK | os.X_OK)
         lines = ["## Notes", ""]
         for note in VaultReader(self.root).notes("wiki"):
             if note.evidence:
