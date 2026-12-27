@@ -80,6 +80,7 @@ def test_generator_retry_prompt_omits_full_vault_and_research():
     state["research_context"] = "full research notes " * 200
     state["draft"] = VALID_DRAFT
     state["validation_errors"] = FIX.fix_instructions.split()
+    state["history"] = [{"node": "validate_schema_node", "next": "generate_node", "retry_count": 1, "detail": "x"}]
 
     calls: list[dict] = []
 
@@ -96,6 +97,27 @@ def test_generator_retry_prompt_omits_full_vault_and_research():
     assert "vault_notes" not in payload
     assert "research_context" not in payload
     assert payload["feedback"]["validation_errors"]
+
+
+def test_generator_after_research_keeps_full_context():
+    state = initial_state(TASK, [], research_questions=[TASK])
+    state["vault_context"] = [{"path": "wiki/big.md", "kind": "wiki", "content": "vault"}]
+    state["research_context"] = "fresh research"
+    state["draft"] = VALID_DRAFT
+    state["history"] = [{"node": "research_node", "next": "generate_node", "retry_count": 1, "detail": "researched"}]
+
+    calls: list[dict] = []
+
+    def fake_cli(*, prompt, **_kwargs):
+        calls.append(json.loads(prompt))
+        return VALID_DRAFT
+
+    with patch.object(defaults, "run_claude_cli", side_effect=fake_cli):
+        ClaudeCodeGenerator()(state, TECHNICAL_ARTICLE)
+
+    payload = calls[0]
+    assert payload["vault_notes"] == state["vault_context"]
+    assert payload["research_context"] == "fresh research"
 
 
 def test_cli_metadata_extraction_from_envelope():
@@ -148,7 +170,36 @@ def test_main_wires_generator_and_critic_models(vault, monkeypatch):
     assert getattr(recorded.get("generator"), "model", None) == "gen-m"
     backend = getattr(recorded.get("critic"), "backend", None)
     assert getattr(backend, "model", None) == "crit-m"
+    assert getattr(recorded.get("critic"), "speculative_words", None) == TECHNICAL_ARTICLE.draft_model.speculative_words
     del seed
+
+
+def test_checkpoint_resume_continues_instead_of_restarting(tmp_path, vault, monkeypatch):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    saver = InMemorySaver()
+    graph = build_graph(vault=vault, checkpointer=saver)
+    config = {"configurable": {"thread_id": "resume-thread"}}
+
+    def fake_cli(*, prompt, json_schema=None, tools=(), **_kwargs):
+        if tools:
+            return {"notes": "n", "evidence": []}
+        return VALID_DRAFT
+
+    monkeypatch.setattr(defaults, "run_claude_cli", fake_cli)
+    state = initial_state(TASK, [], research_questions=[TASK])
+    for update in graph.stream(state, stream_mode="updates", config=config):
+        if "research_node" in update:
+            break
+    partial_history = list(graph.get_state(config).values["history"])
+    assert graph.get_state(config).next
+
+    for _ in graph.stream(None, stream_mode="updates", config=config):
+        pass
+    resumed_history = graph.get_state(config).values["history"]
+    assert resumed_history[: len(partial_history)] == partial_history
+    load_count = sum(1 for event in resumed_history if event["node"] == "obsidian_load_node")
+    assert load_count == 1
 
 
 def test_checkpoint_db_persists_thread_state(tmp_path, vault, monkeypatch):

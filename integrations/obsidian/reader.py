@@ -104,6 +104,10 @@ def _trim(text: str, limit: int) -> str:
 def _parse_note_timestamp(value: Any) -> float | None:
     """Sort key from frontmatter ``reviewed_at`` or ``created``."""
     if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        else:
+            value = value.astimezone(timezone.utc)
         return value.timestamp()
     if isinstance(value, date):
         return datetime(value.year, value.month, value.day, tzinfo=timezone.utc).timestamp()
@@ -112,7 +116,12 @@ def _parse_note_timestamp(value: Any) -> float | None:
         if text.endswith("Z"):
             text = text[:-1] + "+00:00"
         try:
-            return datetime.fromisoformat(text).timestamp()
+            parsed = datetime.fromisoformat(text)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            else:
+                parsed = parsed.astimezone(timezone.utc)
+            return parsed.timestamp()
         except ValueError:
             pass
         for fmt in ("%Y-%m-%d", "%Y/%m/%d"):

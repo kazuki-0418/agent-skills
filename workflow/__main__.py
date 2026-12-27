@@ -15,7 +15,7 @@ from ._critic import ClaudeCodeCLIBackend, CriticError, CriticReviewer
 from .checkpointing import open_sqlite_checkpointer
 from .defaults import ClaudeCodeGenerator, ClaudeCodeResearcher
 from .nodes import ResearchError
-from .state import DEFAULT_MAX_RETRIES
+from .state import DEFAULT_MAX_RETRIES, WorkflowState
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,7 +84,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.generator_model:
         build_kwargs["generator"] = ClaudeCodeGenerator(model=args.generator_model)
     if args.critic_model:
-        build_kwargs["critic"] = CriticReviewer(backend=ClaudeCodeCLIBackend(model=args.critic_model))
+        build_kwargs["critic"] = CriticReviewer(
+            backend=ClaudeCodeCLIBackend(model=args.critic_model),
+            speculative_words=domain.draft_model.speculative_words,
+        )
     if args.checkpoint_db:
         try:
             build_kwargs["checkpointer"] = open_sqlite_checkpointer(args.checkpoint_db)
@@ -97,7 +100,13 @@ def main(argv: list[str] | None = None) -> int:
         run_config = {"configurable": {"thread_id": args.thread_id or str(uuid4())}}
     try:
         graph = build_graph(**build_kwargs)
-        for update in graph.stream(state, stream_mode="updates", config=run_config or None):
+        run_input: WorkflowState | None = state
+        if run_config and build_kwargs.get("checkpointer"):
+            snapshot = graph.get_state(run_config)
+            if snapshot.values and snapshot.next:
+                run_input = None
+                state = dict(snapshot.values)
+        for update in graph.stream(run_input, stream_mode="updates", config=run_config or None):
             for node, change in update.items():
                 state.update(change)
                 print(f"[{node}] {change['history'][-1]['detail']}", file=sys.stderr)

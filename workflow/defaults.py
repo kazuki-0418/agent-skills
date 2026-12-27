@@ -21,6 +21,14 @@ def _feedback(state: WorkflowState) -> dict[str, Any]:
     }
 
 
+def _compact_generate_retry(state: WorkflowState) -> bool:
+    """True when regenerating after critic/schema feedback, not after new research."""
+    if state.get("draft") is None:
+        return False
+    history = state.get("history") or []
+    return not (history and history[-1].get("node") == "research_node")
+
+
 def _to_prompt(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
@@ -81,7 +89,7 @@ class ClaudeCodeGenerator:
         evidence = [{k: v for k, v in item.items() if k in fields} for item in state.get("evidence", [])]
         previous_draft = state.get("draft")
         feedback = _feedback(state)
-        retry = previous_draft is not None
+        retry = _compact_generate_retry(state)
         vault_guidance = (
             "Apply every fix in feedback to previous_draft and keep uncriticized parts unchanged. "
             "Evidence and unanswered_gaps are still authoritative; do not reintroduce trimmed vault or research "
