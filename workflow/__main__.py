@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -16,6 +17,17 @@ from .checkpointing import open_sqlite_checkpointer
 from .defaults import ClaudeCodeGenerator, ClaudeCodeResearcher
 from .nodes import ResearchError
 from .state import DEFAULT_MAX_RETRIES, WorkflowState
+
+_REDUCTOR_LIST_KEYS = ("history", "failures")
+
+
+def _apply_stream_update(state: dict[str, Any], change: dict[str, Any]) -> None:
+    """Merge a LangGraph ``updates`` chunk without clobbering ``operator.add`` list fields."""
+    for key, value in change.items():
+        if key in _REDUCTOR_LIST_KEYS and isinstance(state.get(key), list) and isinstance(value, list):
+            state[key] = [*state[key], *value]
+        else:
+            state[key] = value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,9 +100,10 @@ def main(argv: list[str] | None = None) -> int:
             backend=ClaudeCodeCLIBackend(model=args.critic_model),
             speculative_words=domain.draft_model.speculative_words,
         )
+    checkpointer_cm: contextlib.AbstractContextManager[Any] = contextlib.nullcontext(None)
     if args.checkpoint_db:
         try:
-            build_kwargs["checkpointer"] = open_sqlite_checkpointer(args.checkpoint_db)
+            checkpointer_cm = open_sqlite_checkpointer(args.checkpoint_db)
         except (OSError, RuntimeError) as exc:
             parser.error(str(exc))
     run_config: dict[str, Any] | None = None
@@ -99,17 +112,34 @@ def main(argv: list[str] | None = None) -> int:
 
         run_config = {"configurable": {"thread_id": args.thread_id or str(uuid4())}}
     try:
-        graph = build_graph(**build_kwargs)
-        run_input: WorkflowState | None = state
-        if run_config and build_kwargs.get("checkpointer"):
-            snapshot = graph.get_state(run_config)
-            if snapshot.values and snapshot.next:
-                run_input = None
-                state = dict(snapshot.values)
-        for update in graph.stream(run_input, stream_mode="updates", config=run_config or None):
-            for node, change in update.items():
-                state.update(change)
-                print(f"[{node}] {change['history'][-1]['detail']}", file=sys.stderr)
+        with checkpointer_cm as checkpointer:
+            if checkpointer is not None:
+                build_kwargs["checkpointer"] = checkpointer
+            graph = build_graph(**build_kwargs)
+            run_input: WorkflowState | None = state
+            thread_already_completed = False
+            if run_config and checkpointer is not None:
+                snapshot = graph.get_state(run_config)
+                if snapshot.values:
+                    state = dict(snapshot.values)
+                if snapshot.values and not snapshot.next:
+                    thread_already_completed = True
+                    print(
+                        f"notice: thread {run_config['configurable']['thread_id']!r} "
+                        "already completed; returning checkpointed result",
+                        file=sys.stderr,
+                    )
+                elif snapshot.values and snapshot.next:
+                    run_input = None
+            if not thread_already_completed:
+                for update in graph.stream(run_input, stream_mode="updates", config=run_config or None):
+                    for node, change in update.items():
+                        _apply_stream_update(state, change)
+                        print(f"[{node}] {change['history'][-1]['detail']}", file=sys.stderr)
+                if run_config and checkpointer is not None:
+                    final = graph.get_state(run_config)
+                    if final.values:
+                        state = dict(final.values)
     except (CriticError, ResearchError) as exc:  # Claude CLI failures in research and generation
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -125,6 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         "retry_count",
         "needs_human_review",
         "human_review_reason",
+        "history",
     )
     print(json.dumps({key: state.get(key) for key in keys}, ensure_ascii=False, indent=2))
     return 1 if state["needs_human_review"] else 0
