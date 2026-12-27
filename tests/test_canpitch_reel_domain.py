@@ -89,6 +89,7 @@ def test_critic_criteria_include_brief_shareability_and_hook_perspectives():
     criteria = "\n".join(CANPITCH_REEL_SCRIPT.critic_criteria)
     assert "Brief hypothesis and guardrail alignment" in criteria
     assert "single-variable hypothesis" in criteria
+    assert "do not invent or require a brief" in criteria
     assert "Shareability (sends per reach)" in criteria
     assert "First 3 seconds and lightweight format" in criteria
     assert "0-3 seconds" in criteria

@@ -259,12 +259,13 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
         "±10 percentage-point bands) belong to the upstream marketing analysis stage (マーケ分析部長), not this "
         "reviewer. Check alignment against the given brief and hypothesis; do not rewrite or override the "
         "brief's hypothesis, and do not predict or grade performance metrics here.",
-        "Brief hypothesis and guardrail alignment: in `requirements` and `research_context`, find the "
-        "pre-production brief's angle, single-variable hypothesis, and target metric. The draft must stay "
-        "aligned with that angle and hypothesis and serve that metric directionally, without violating "
-        "guardrails such as clickbait or exaggerated hooks, speaking the app name in any `spoken_line`, "
-        "or policy violations stated in the brief. Drift from the brief's single-variable test is "
-        "RETRY_GENERATE.",
+        "Brief hypothesis and guardrail alignment: when `requirements` or `research_context` state the "
+        "pre-production brief's angle, single-variable hypothesis, and/or target metric, the draft must "
+        "stay aligned with each stated item and serve that metric directionally. When no such brief "
+        "fields appear, do not invent or require a brief; judge only the guardrails below and the rest "
+        "of these criteria. Always fail clickbait or exaggerated hooks, speaking the app name in any "
+        "`spoken_line`, and policy violations stated anywhere in the inputs. Stated single-variable "
+        "drift is RETRY_GENERATE.",
         "Shareability (sends per reach): the reel needs genuine relatable pull that would make a viewer "
         "want to send it to a colleague or English-learning peer (Instagram's top unconnected-reach signal). "
         "A specific workplace moment plus a payoff worth saving or forwarding passes; generic advice, "
