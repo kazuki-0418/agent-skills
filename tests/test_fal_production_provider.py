@@ -379,7 +379,7 @@ def test_submit_i2v_extra_cannot_override_validated_fields():
     adapter = FalQueueAdapter(api_key="test-key")
     calls: list[dict] = []
 
-    def _submit(_endpoint, payload):
+    def _submit(_endpoint, payload, **_kwargs):
         calls.append(dict(payload))
         return FalSubmitResponse(
             request_id="x",

@@ -41,6 +41,7 @@ def as_script_failure(record: ProductionFailure) -> Failure:
             "REJECTED_SPEC": "ESCALATE_HUMAN",
             "QA_FAILED": "ESCALATE_HUMAN",
             "BUDGET_EXCEEDED": "ESCALATE_HUMAN",
+            "PRICING_UNAVAILABLE": "ESCALATE_HUMAN",
         }.get(status, "MAX_RETRIES")
         reason = f"[{status}] {record['reason']}"
     else:
