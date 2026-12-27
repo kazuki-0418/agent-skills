@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 Kind = Literal["wiki", "agents", "playbooks", "mistakes"]
 _FOLDERS: dict[Kind, str] = {"wiki": WIKI, "playbooks": PLAYBOOKS, "mistakes": MISTAKES}
 
-# Characters, not tokens: roughly 3,000 tokens of English, or up to 12,000 of Japanese.
-DEFAULT_MAX_CHARS = 12_000
+# Characters, not tokens: roughly 6,000 tokens of English, or up to 24,000 of Japanese.
+DEFAULT_MAX_CHARS = 24_000
 MAX_FILE_CHARS = 1_000_000
 _TRIMMED = "\n…[trimmed]"
 # Share of the search terms a note must contain to count as related.

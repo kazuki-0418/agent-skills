@@ -13,7 +13,7 @@ from conftest import (
     assert_provenance, draft_with, files, finding, frontmatter, put, research, run, seed, steps,
 )  # fmt: skip
 
-from integrations.obsidian import UnverifiedWriteError, VaultError, VaultReader, VaultWriter
+from integrations.obsidian import DEFAULT_MAX_CHARS, UnverifiedWriteError, VaultError, VaultReader, VaultWriter
 from integrations.obsidian.reader import MAX_FILE_CHARS
 from workflow import TECHNICAL_ARTICLE, build_graph, initial_state
 from workflow.nodes import _fit, _merge, obsidian_write_node
@@ -474,6 +474,53 @@ def test_mistakes_guardrails_load_even_when_topic_scores_low_relevance(vault):
 
 def _reel_script_note(body: str) -> str:
     return "---\ntags:\n  - canpitch-reel-script\n  - llm-wiki\n---\n" + body
+
+
+def test_default_budget_fits_canpitch_playbooks_guardrails_and_recent_scripts(vault):
+    """Default 24k budget loads dense canpitch craft notes and three reel scripts without trimming."""
+    assert DEFAULT_MAX_CHARS == 24_000
+    per_note_cap = max(DEFAULT_MAX_CHARS // 3, 1)
+    assert per_note_cap == 8_000
+
+    topic = "無関係なお題だけど craft を読み込む"
+    bodies = {
+        "playbooks/canpitch-winning-structures.md": "w" * 3_000,
+        "playbooks/canpitch-script-craft.md": "c" * 3_000,
+        "mistakes/canpitch-reel-guardrails.md": "g" * 2_500,
+        "AGENTS.md": "a" * 1_000,
+    }
+    for path, body in bodies.items():
+        yaml_meta = ""
+        if path.startswith("mistakes/"):
+            yaml_meta = "---\ntopic: canpitch_reel\n---\n"
+        elif path.startswith("playbooks/"):
+            yaml_meta = "---\ntopic: canpitch\n---\n"
+        put(vault, path, yaml_meta + body)
+
+    import time
+
+    base = time.time()
+    script_paths = []
+    for index in range(3):
+        path = put(vault, f"wiki/reel-saved-{index}.md", _reel_script_note("r" * 2_500))
+        script_paths.append(path)
+        os.utime(path, (base + index, base + index))
+
+    context = VaultReader(vault).load_context(topic, recent_wiki_count=3)
+    by_path = {item["path"]: item["content"] for item in context}
+
+    assert set(bodies) <= set(by_path)
+    for path, body in bodies.items():
+        assert by_path[path] == body
+        assert "[trimmed]" not in by_path[path]
+        assert len(by_path[path]) <= per_note_cap
+
+    for index in range(3):
+        path = f"wiki/reel-saved-{2 - index}.md"
+        assert by_path[path] == "r" * 2_500
+        assert "[trimmed]" not in by_path[path]
+
+    assert sum(len(item["content"]) for item in context) == sum(map(len, bodies.values())) + 3 * 2_500
 
 
 def test_recent_wiki_scripts_append_after_priority_pass(vault, tmp_path):
