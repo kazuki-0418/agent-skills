@@ -74,6 +74,38 @@ def test_gate1_rejects_missing_visual_rules():
     assert any("visual_rules" in e for e in errors)
 
 
+def test_gate1_allows_remotion_overlay_caption_with_logo_word():
+    ok = reel_with(
+        beats=[
+            {**REEL["beats"][0], "on_screen_text": "Our logo refresh timeline"},
+            REEL["beats"][1],
+        ]
+    )
+    manifest, errors = validate_and_build_manifest(
+        ok, pre_production_brief=_brief(), spec_profile="w53_plus"
+    )
+    assert not errors
+    assert manifest is not None
+
+
+def test_gate1_allows_spoken_line_mentioning_interface_without_i2v_text():
+    ok = reel_with(
+        beats=[
+            REEL["beats"][0],
+            {
+                **REEL["beats"][1],
+                "spoken_line": "The user interface rollout is next quarter — let me explain.",
+                "visual_emotion_reason": "肩と視線で落ち着いて説明する演技。I2V continuous motion",
+            },
+        ]
+    )
+    manifest, errors = validate_and_build_manifest(
+        ok, pre_production_brief=_brief(), spec_profile="w53_plus"
+    )
+    assert not errors
+    assert manifest is not None
+
+
 def test_gate1_rejects_i2v_inframe_text_request():
     bad = reel_with(
         beats=[
@@ -260,6 +292,30 @@ def test_visual_breakdown_schema():
         emotional_peak="name-called freeze — comments cite relatability",
     )
     assert model.pacing.startswith("2s")
+
+
+def test_winner_visual_breakdown_round_trip():
+    from workflow.production.learning import compose_winning_recipe
+    from workflow.production.state import ProductionState
+
+    breakdown = {
+        "pacing": "staccato 2s",
+        "framing_z_axis": "MCU",
+        "eyeline_reaction": "look away",
+        "vertical_stack": "eyes / hero / captions lower third",
+        "audio_silence": "room tone",
+        "emotional_peak": "name called — DM proof",
+    }
+    state: ProductionState = {
+        "draft": REEL,
+        "artifact_dir": "/tmp",
+        "production_manifest": validate_and_build_manifest(REEL, pre_production_brief=_brief())[0].model_dump(),
+        "visual_breakdown": breakdown,
+        "topic": "test",
+    }
+    _, _, body = compose_winning_recipe(state, gate=4, thread_id="t1")
+    parsed = parse_visual_breakdown_from_note(body)
+    assert parsed == breakdown
 
 
 def test_parse_visual_breakdown_legacy_and_winner_format():

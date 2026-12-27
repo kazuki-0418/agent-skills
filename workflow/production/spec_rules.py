@@ -53,9 +53,8 @@ _AFFIRMATIVE_I2V_ACTING = re.compile(
 # I2V must not bake readable text / UI into generated pixels (Remotion overlays only).
 _I2V_INFRAME_TEXT_UI = re.compile(
     r"(?:readable|legible|on[-\s]?screen)\s+text|text\s+(?:on|in)\s+(?:screen|frame|video)|"
-    r"映像内(?:に)?(?:文字|テキスト|字幕)|画面内(?:に)?(?:文字|ロゴ)|"
-    r"\b(?:logo|watermark|ui\s+screen|app\s+ui|interface)\b|"
-    r"(?:render|draw|show|display)\s+(?:the\s+)?(?:text|caption|subtitle|logo)",
+    r"映像内(?:に)?(?:文字|テキスト|字幕)(?:を|に)?(?:描画|表示|入れ)|画面内(?:に)?(?:文字|ロゴ)(?:を|に)?(?:描画|表示)|"
+    r"(?:render|draw|show|display|generate|put|add)\s+(?:the\s+)?(?:readable\s+)?(?:text|caption|subtitle|logo|ui|interface)",
     re.IGNORECASE,
 )
 
@@ -160,10 +159,15 @@ def _check_visual_rules_lock(brief: Mapping[str, Any] | None) -> list[str]:
     return []
 
 
-def _check_i2v_no_inframe_text_ui(beats: Sequence[Mapping[str, Any]], prompts: Sequence[str]) -> list[str]:
+def _check_i2v_no_inframe_text_ui(
+    beats: Sequence[Mapping[str, Any]],
+    motion_notes: Sequence[str],
+) -> list[str]:
+    """Scan only I2V direction (visual + motion), not Remotion overlay captions or spoken dialogue."""
     errors: list[str] = []
     for index, beat in enumerate(beats):
-        blob = " ".join([_acting_text(beat), str(beat.get("on_screen_text", "")), prompts[index] if index < len(prompts) else ""])
+        motion = motion_notes[index] if index < len(motion_notes) else ""
+        blob = f"{_acting_text(beat)} {motion}"
         if _I2V_INFRAME_TEXT_UI.search(blob):
             errors.append(
                 f"beats.{index}: I2V must not render readable in-frame text/logos/UI "
@@ -342,10 +346,10 @@ def validate_and_build_manifest(
 
     cuts: list[CutI2VSpec] = []
     spoken_lines: list[str] = [script.hook_line]
-    prompts: list[str] = []
+    motion_notes_list: list[str] = []
     for index, beat in enumerate(script.beats):
         prompt, motion = _build_i2v_prompt(beat.model_dump(), cut_index=index)
-        prompts.append(prompt)
+        motion_notes_list.append(motion)
         cuts.append(
             CutI2VSpec(
                 cut_index=index,
@@ -361,7 +365,10 @@ def validate_and_build_manifest(
         spoken_lines.append(beat.spoken_line)
     spoken_lines.append(script.closing_line)
 
-    slop_inframe = _check_i2v_no_inframe_text_ui([b.model_dump() for b in script.beats], prompts)
+    slop_inframe = _check_i2v_no_inframe_text_ui(
+        [b.model_dump() for b in script.beats],
+        motion_notes_list,
+    )
     if slop_inframe:
         return None, slop_inframe
 

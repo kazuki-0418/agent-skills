@@ -430,16 +430,9 @@ def compose_winning_recipe(
     breakdown = state.get("visual_breakdown")
     if breakdown:
         body_lines.extend(["", "## Visual breakdown (6 items)", ""])
-        for key, label in (
-            ("pacing", "カット尺のリズム"),
-            ("framing_z_axis", "ショットサイズと Z 軸"),
-            ("eyeline_reaction", "視線とリアクション"),
-            ("vertical_stack", "縦配置: 目・主役・字幕"),
-            ("audio_silence", "音と間の設計"),
-            ("emotional_peak", "視聴者の心が動いた瞬間"),
-        ):
+        for key in VisualBreakdown6Items.model_fields:
             if breakdown.get(key):
-                body_lines.append(f"- {label}: {breakdown[key]}")
+                body_lines.append(f"- {key}: {breakdown[key]}")
         body_lines.append("")
     return title, meta, "\n".join(body_lines)
 
