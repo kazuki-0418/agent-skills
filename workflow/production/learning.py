@@ -61,24 +61,23 @@ def _path_inside_vault(vault_root: Path, path: Path) -> bool:
 
 def parse_visual_breakdown_from_note(text: str) -> dict[str, Any] | None:
     """Parse 6-item breakdown from a winner or competitor note; returns None if absent."""
-    block = None
+    block: str | None = None
     match = _VISUAL_BREAKDOWN_HEADING.search(text)
     if match:
         block = text[match.end() :].split("\n## ", 1)[0]
-    if not block:
-        return None
     payload: dict[str, str] = {}
-    for line in block.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("- "):
-            continue
-        if ":" not in stripped:
-            continue
-        key_part, _, value = stripped[2:].partition(":")
-        key = key_part.strip()
-        val = value.strip()
-        if key and val:
-            payload[key] = val
+    if block:
+        for line in block.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("- "):
+                continue
+            if ":" not in stripped:
+                continue
+            key_part, _, value = stripped[2:].partition(":")
+            key = key_part.strip()
+            val = value.strip()
+            if key and val:
+                payload[key] = val
     alias_map = {
         "pacing": "pacing",
         "カット尺のリズム": "pacing",
@@ -265,6 +264,60 @@ def _duration_from_state(state: ProductionState) -> float | None:
         elif len(nums) == 1:
             total += nums[0]
     return total or None
+
+
+def derive_visual_breakdown_from_production(state: ProductionState) -> dict[str, Any]:
+    """Summarize approved brief/draft/manifest into the 6-item vertical directing schema."""
+    draft = state.get("draft") or {}
+    brief = state.get("pre_production_brief") or {}
+    manifest = state.get("production_manifest") or {}
+    beats = [b for b in (draft.get("beats") or []) if isinstance(b, Mapping)]
+    timings = [str(b.get("timing_sec") or "") for b in beats]
+    cut_count = len(manifest.get("cuts") or [])
+    pacing = (
+        f"Beat timings {' → '.join(timings)} ({cut_count} I2V cuts)"
+        if timings
+        else f"{cut_count} I2V cuts"
+    )
+    visual_rules = str(brief.get("visual_rules") or manifest.get("visual_rules") or "").strip()
+    framing_z_axis = (
+        f"9:16 vertical; locked continuity: {visual_rules[:180]}"
+        if visual_rules
+        else f"9:16 vertical I2V; format={manifest.get('format_type') or draft.get('format_type')}"
+    )
+    eyeline_bits = [str(b.get("visual_emotion_reason", ""))[:100] for b in beats if str(b.get("visual_emotion_reason", "")).strip()]
+    eyeline_reaction = eyeline_bits[0] if eyeline_bits else "Gaze and shoulder-led acting beats"
+    ost_samples = [str(b.get("on_screen_text", ""))[:60] for b in beats[:2] if str(b.get("on_screen_text", "")).strip()]
+    vertical_stack = (
+        "9:16 stack: eyes/face upper, subject mid, Remotion captions lower safe zone; "
+        f"overlays: {' | '.join(ost_samples)}"
+        if ost_samples
+        else "9:16 stack: eyes/face upper, subject mid, Remotion captions lower safe zone"
+    )
+    soundscape = brief.get("audio_soundscape")
+    if isinstance(soundscape, Mapping):
+        ambient = str(soundscape.get("ambient_or_diegetic") or "").strip()
+        pause = soundscape.get("pre_speech_pause")
+        audio_silence = f"{ambient}; pre_speech_pause={pause}"
+    else:
+        raw_audio = manifest.get("audio_soundscape")
+        audio_silence = (
+            json.dumps(raw_audio, ensure_ascii=False)
+            if isinstance(raw_audio, dict)
+            else str(raw_audio or "Ambient/diegetic bed and intentional pauses under dialogue")
+        )
+    evidence = str(brief.get("primary_source_evidence") or draft.get("hook_line") or "").strip()
+    emotional_peak = f"Primary-source peak: {evidence[:200]}"
+    return VisualBreakdown6Items.model_validate(
+        {
+            "pacing": pacing,
+            "framing_z_axis": framing_z_axis,
+            "eyeline_reaction": eyeline_reaction,
+            "vertical_stack": vertical_stack,
+            "audio_silence": audio_silence,
+            "emotional_peak": emotional_peak,
+        }
+    ).model_dump()
 
 
 def build_production_tags(

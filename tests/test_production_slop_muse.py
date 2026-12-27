@@ -212,6 +212,62 @@ def test_gate4_publish_meta_and_made_with_ai(tmp_path):
     assert any("made_with_ai" in e for e in errors2)
 
 
+def test_gate4_rejects_contradictory_ai_label_flags(tmp_path):
+    verifier = MechanicalRenderVerifier()
+    manifest, _ = validate_and_build_manifest(REEL, pre_production_brief=_brief())
+    assert manifest is not None
+    mp4 = tmp_path / "fake.mp4"
+    mp4.write_bytes(b"FAKE")
+    kdir = tmp_path / "kf"
+    kdir.mkdir()
+    for name in ("keyframe_cut_0.json", "keyframe_cut_1.json"):
+        (kdir / name).write_text(
+            json.dumps({"safe_zone_ok": True, "safe_zone_samples": {"0.0": True, "1.0": True, "3.0": True}}),
+            encoding="utf-8",
+        )
+    (tmp_path / "t.json").write_text(json.dumps({"lines": manifest.expected_spoken_lines}), encoding="utf-8")
+    base_meta = {
+        "width": 1080,
+        "height": 1920,
+        "duration_sec": 12.0,
+        "has_audio": True,
+        "join_chime_peak_db": -10.0,
+        "transcript_path": str(tmp_path / "t.json"),
+        "mute_first_3s_pass": True,
+        "sound_on_opening_pass": True,
+    }
+    contradictory = {**base_meta, "made_with_ai": True, "is_ai_generated": False}
+    mp4.with_suffix(".meta.json").write_text(json.dumps(contradictory), encoding="utf-8")
+    errors = verifier.verify(
+        mp4,
+        manifest=manifest.model_dump(),
+        expected_lines=manifest.expected_spoken_lines,
+        artifact_dir=kdir,
+        keyframe_paths=["keyframe_cut_0.json", "keyframe_cut_1.json"],
+    )
+    assert any("is_ai_generated explicitly false" in e for e in errors)
+
+    postiz_only = {**base_meta, "made_with_ai": True}
+    mp4.with_suffix(".meta.json").write_text(json.dumps(postiz_only), encoding="utf-8")
+    assert not verifier.verify(
+        mp4,
+        manifest=manifest.model_dump(),
+        expected_lines=manifest.expected_spoken_lines,
+        artifact_dir=kdir,
+        keyframe_paths=["keyframe_cut_0.json", "keyframe_cut_1.json"],
+    )
+
+    graph_only = {**base_meta, "is_ai_generated": True}
+    mp4.with_suffix(".meta.json").write_text(json.dumps(graph_only), encoding="utf-8")
+    assert not verifier.verify(
+        mp4,
+        manifest=manifest.model_dump(),
+        expected_lines=manifest.expected_spoken_lines,
+        artifact_dir=kdir,
+        keyframe_paths=["keyframe_cut_0.json", "keyframe_cut_1.json"],
+    )
+
+
 def test_max_i2v_retries_per_cut_cap():
     assert MAX_I2V_RETRIES_PER_CUT == 3
     guard = BudgetGuard(max_credits=100.0, per_cut_retry_limit=3)
@@ -333,13 +389,17 @@ def test_parse_visual_breakdown_legacy_and_winner_format():
     VisualBreakdown6Items.model_validate(parsed)
 
     legacy = """
-Winning reel notes
-カット尺: uneven 1.5–3s
-視線: delayed reaction
-音と間: chime then pause
+Winning reel notes (pre-schema)
+カット尺: uneven 1.5–3s alternating
+ショットサイズと Z 軸: MCU with shallow depth
+視線: delayed reaction to name-call
+縦配置: eyes upper third, captions lower safe zone
+音と間: room tone plus chime then breath pause
+視聴者の心が動いた: comments cite 「自分だけ」 moment
 """
     legacy_parsed = parse_visual_breakdown_from_note(legacy)
-    assert legacy_parsed is None or isinstance(legacy_parsed, dict)
+    assert legacy_parsed is not None
+    VisualBreakdown6Items.model_validate(legacy_parsed)
 
 
 def test_consolidate_index_lists_visual_breakdown(vault):
@@ -367,3 +427,33 @@ def test_manifest_emits_slop_fields():
     assert manifest.visual_rules
     assert manifest.audio_soundscape is not None
     assert manifest.made_with_ai_required is True
+
+
+def test_production_run_populates_visual_breakdown_in_winners_and_tags(vault, tmp_path):
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.types import Command
+
+    from conftest import CANPITCH_BRIEF
+    from workflow.production import build_production_graph, initial_production_state
+
+    graph = build_production_graph(vault=vault, checkpointer=MemorySaver())
+    state = initial_production_state(
+        draft=REEL,
+        artifact_dir=tmp_path / "art",
+        pre_production_brief=CANPITCH_BRIEF,
+        spec_profile="w53_plus",
+        thread_id="visual-breakdown-e2e",
+    )
+    cfg = {"configurable": {"thread_id": "visual-breakdown-e2e"}}
+    result = graph.invoke(state, cfg)
+    while graph.get_state(cfg).next:
+        result = graph.invoke(Command(resume=True), cfg)
+    assert result["outcome"] == "PASS"
+    tags = result.get("production_tags") or {}
+    assert tags.get("visual_breakdown")
+    VisualBreakdown6Items.model_validate(tags["visual_breakdown"])
+    winner_rel = result.get("winner_log")
+    assert winner_rel
+    body = (vault / winner_rel).read_text(encoding="utf-8")
+    assert "## Visual breakdown (6 items)" in body
+    assert parse_visual_breakdown_from_note(body) is not None

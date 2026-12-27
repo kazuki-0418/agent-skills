@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from langgraph.types import interrupt
+from pydantic import ValidationError
 
 from integrations.obsidian import VaultError, VaultReader, VaultWriter
 
@@ -17,6 +18,7 @@ from .qa import MechanicalRenderVerifier, RenderVerifier
 from .cli_support import keyframe_reference_hash, parse_gate_resume
 from .spec_rules import validate_and_build_manifest
 from .state import ProductionState
+from .learning import derive_visual_breakdown_from_production
 from .vault import (
     load_production_vault_context,
     log_production_failures_to_vault,
@@ -67,9 +69,16 @@ def production_obsidian_write_node(
     vault_root = writer.root if writer else None
     thread_id = state.get("thread_id")
 
+    if not state.get("visual_breakdown") and state.get("production_manifest"):
+        try:
+            update["visual_breakdown"] = derive_visual_breakdown_from_production(state)
+        except (ValueError, ValidationError, TypeError):
+            pass
+    state_for_writes: ProductionState = {**state, **update}  # type: ignore[typeddict-item]
+
     if failures and writer:
         try:
-            update["failure_log"] = log_production_failures_to_vault(state, writer, failures)
+            update["failure_log"] = log_production_failures_to_vault(state_for_writes, writer, failures)
             details.append(f"logged {update['failure_log']}")
         except (VaultError, OSError, ValueError) as exc:
             msg = f"could not log failure: {exc}"
@@ -83,7 +92,7 @@ def production_obsidian_write_node(
 
     if writer and state.get("cheap_stage_approved") and not state.get("gate2_winner_log"):
         try:
-            gate2_path = log_winning_recipe_to_vault(state, writer, gate=2, thread_id=thread_id)
+            gate2_path = log_winning_recipe_to_vault(state_for_writes, writer, gate=2, thread_id=thread_id)
             update["gate2_winner_log"] = gate2_path
             winner_paths.append(gate2_path)
             details.append(f"logged gate2 winner {gate2_path}")
@@ -94,7 +103,7 @@ def production_obsidian_write_node(
 
     if writer and state.get("outcome") == "PASS" and state.get("publish_go") and not state.get("winner_log"):
         try:
-            gate4_path = log_winning_recipe_to_vault(state, writer, gate=4, thread_id=thread_id)
+            gate4_path = log_winning_recipe_to_vault(state_for_writes, writer, gate=4, thread_id=thread_id)
             update["winner_log"] = gate4_path
             primary_winner = gate4_path
             winner_paths.append(gate4_path)
@@ -111,7 +120,7 @@ def production_obsidian_write_node(
     if should_tag:
         try:
             tags = save_production_tags_for_run(
-                state,
+                state_for_writes,
                 vault_root=vault_root,
                 thread_id=thread_id,
                 winner_log=primary_winner,

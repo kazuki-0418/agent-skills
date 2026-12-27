@@ -170,6 +170,10 @@ def _verify_publish_readiness_meta(meta: dict[str, Any] | None) -> list[str]:
         )
     made = meta.get("made_with_ai")
     ai_gen = meta.get("is_ai_generated")
+    if made is False:
+        errors.append("made_with_ai explicitly false (contradicts publish AI label readiness)")
+    if ai_gen is False:
+        errors.append("is_ai_generated explicitly false (contradicts publish AI label readiness)")
     if made is not True and ai_gen is not True:
         errors.append("made_with_ai / is_ai_generated not verified for Instagram publish readiness")
     return errors
