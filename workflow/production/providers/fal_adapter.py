@@ -31,6 +31,7 @@ class FalUnpriceableError(FalValidationError):
 
 FAL_PRICING_ESTIMATE_BASE = "https://api.fal.ai/v1/models/pricing/estimate"
 FAL_I2V_BATCH_MAX_ITEMS = 16
+FAL_PRICING_MAX_ITEMS_PER_REQUEST = 20
 
 _INCOMPLETE_PRICING_STATUSES = frozenset(
     {"partial", "not_supported", "error", "failed", "failure", "unsupported"}
@@ -454,24 +455,24 @@ class FalQueueAdapter:
     ) -> None:
         top_status = str(parsed.get("status") or "").strip().lower()
         if top_status in _INCOMPLETE_PRICING_STATUSES:
-            raise FalValidationError(f"incomplete fal pricing estimate (status={top_status!r})")
+            raise FalUnpriceableError(f"incomplete fal pricing estimate (status={top_status!r})")
         top_error = parsed.get("error")
         if top_error:
-            raise FalValidationError(f"fal pricing estimate error: {top_error!r}")
+            raise FalUnpriceableError(f"fal pricing estimate error: {top_error!r}")
         warnings = parsed.get("warnings") or []
         if warnings:
-            raise FalValidationError(f"fal pricing estimate warnings: {warnings!r}")
+            raise FalUnpriceableError(f"fal pricing estimate warnings: {warnings!r}")
 
         for line in lines:
             raw = line.raw
             status = str(raw.get("status") or "").strip().lower()
             if status in _INCOMPLETE_PRICING_STATUSES:
-                raise FalValidationError(
+                raise FalUnpriceableError(
                     f"incomplete fal pricing line for {line.endpoint_id!r} (status={status!r})"
                 )
             item_error = raw.get("error")
             if item_error:
-                raise FalValidationError(f"fal pricing line error: {item_error!r}")
+                raise FalUnpriceableError(f"fal pricing line error: {item_error!r}")
 
         if expected_item_count > 0 and len(lines) < expected_item_count:
             raise FalUnpriceableError(

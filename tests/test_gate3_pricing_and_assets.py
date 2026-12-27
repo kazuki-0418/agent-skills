@@ -50,6 +50,41 @@ def test_gate3_live_pricing_when_fal_key_present():
     assert total == 0.75
 
 
+def test_gate3_ambient_fal_key_alone_uses_local_rates():
+    manifest, _ = validate_and_build_manifest(REEL, pre_production_brief=CANPITCH_BRIEF)
+    assert manifest is not None
+    with patch.dict(os.environ, {"FAL_KEY": "ambient-only"}, clear=False):
+        total, source = gate3_i2v_estimate_usd(manifest, 2, fal_adapter=None)
+    assert source == "local_rates"
+    assert total == pytest.approx(2 * 0.376)
+
+
+def test_gate3_live_pricing_batched_over_20_items():
+    manifest, _ = validate_and_build_manifest(REEL, pre_production_brief=CANPITCH_BRIEF)
+    assert manifest is not None
+    adapter = FalQueueAdapter(api_key="test-key")
+    calls: list[int] = []
+
+    def _estimate(items, account_pricing=True):
+        calls.append(len(items))
+        from workflow.production.providers.fal_adapter import FalPricingEstimateResult
+
+        return FalPricingEstimateResult(
+            total_cost_usd=float(len(items)) * 0.5,
+            items=(),
+            pricing_mode="live_api",
+            raw={},
+        )
+
+    adapter.pricing_estimator = _estimate
+    total, source = gate3_i2v_estimate_usd(
+        manifest, 25, fal_adapter=adapter, use_live_pricing=True
+    )
+    assert source == "live_api"
+    assert calls == [20, 5]
+    assert total == pytest.approx(25 * 0.5)
+
+
 def test_gate3_local_rates_without_fal_key():
     manifest, _ = validate_and_build_manifest(REEL, pre_production_brief=CANPITCH_BRIEF)
     assert manifest is not None
@@ -137,3 +172,33 @@ def test_paid_generation_passes_fal_request_to_executor(tmp_path):
     paid_generation_node(state, executors=ex)
     assert i2v.fal_requests
     assert i2v.fal_requests[0]["start_image_url"].startswith("https://")
+
+
+def test_paid_generation_unknown_hero_handle_rejected_spec(tmp_path):
+    manifest, _ = validate_and_build_manifest(REEL, pre_production_brief=CANPITCH_BRIEF)
+    assert manifest is not None
+    raw = manifest.model_dump()
+    raw["hero_asset_handle"] = "not-a-real-handle"
+    manifest = ProductionManifest.model_validate(coerce_production_manifest(raw))
+
+    art = tmp_path / "art"
+    art.mkdir()
+    for i in range(2):
+        (art / f"keyframe_cut_{i}.json").write_text("{}", encoding="utf-8")
+
+    ex = default_fake_executors()
+    state = {
+        "cheap_stage_approved": True,
+        "artifact_dir": str(art),
+        "production_manifest": manifest.model_dump(),
+        "keyframe_paths": ["keyframe_cut_0.json", "keyframe_cut_1.json"],
+        "max_credits": 500.0,
+        "max_run_budget_usd": 50.0,
+        "credits_spent": 0.0,
+        "per_cut_retry_limit": 2,
+        "paid_retry_counts": {},
+        "cut_video_paths": [],
+    }
+    out = paid_generation_node(state, executors=ex)
+    assert out["outcome"] == "REJECTED_SPEC"
+    assert "unknown hero_asset_handle" in out["failures"][0]["reason"]

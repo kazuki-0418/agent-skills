@@ -7,6 +7,7 @@ from typing import Any
 
 from ..manifest import CutI2VSpec, ProductionManifest
 from . import fal_assets
+from .fal_adapter import FalValidationError
 
 
 def _keyframe_reference_path(
@@ -45,11 +46,12 @@ def resolve_i2v_fal_request_inputs(
         inputs.update(fal_assets.build_fal_asset_ref(start_frame_asset_id))
         inputs["start_frame_asset_id"] = start_frame_asset_id
     elif hero_handle:
-        start_image_url = fal_assets.resolve_handle_cdn_url(hero_handle)
         reg = fal_assets.get_registered_asset(hero_handle)
-        if reg is not None:
-            inputs.update(fal_assets.build_fal_asset_ref(reg.asset_id))
-            inputs["start_frame_asset_id"] = reg.asset_id
+        if reg is None:
+            raise FalValidationError(f"unknown hero_asset_handle: {hero_handle!r}")
+        start_image_url = reg.cdn_url
+        inputs.update(fal_assets.build_fal_asset_ref(reg.asset_id))
+        inputs["start_frame_asset_id"] = reg.asset_id
     elif character_id:
         inputs.update(fal_assets.build_fal_entity_ref(character_id, reference_index=0))
         inputs["fal_character_id"] = character_id

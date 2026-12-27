@@ -16,7 +16,12 @@ from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache
 from .idempotency_keys import resolve_i2v_cached_artifact
 from .manifest import ProductionManifest
-from .providers.fal_adapter import FalQueueAdapter, FalUnpriceableError
+from .providers.fal_adapter import (
+    FalQueueAdapter,
+    FalQueueError,
+    FalUnpriceableError,
+    FalValidationError,
+)
 from .providers.gate3_pricing import gate3_i2v_estimate_usd
 from .providers.i2v_fal_inputs import resolve_i2v_fal_request_inputs
 from .providers.manifest_compat import coerce_production_manifest
@@ -304,12 +309,21 @@ def paid_generation_node(
             prefilled = None
             if cached_rel is not None:
                 prefilled = str((root / cached_rel).relative_to(root))
+            fal_request: dict[str, Any] | None = None
+            if prefilled is None:
+                fal_request = resolve_i2v_fal_request_inputs(
+                    manifest=manifest,
+                    cut=cut,
+                    artifact_dir=root,
+                    keyframe_paths=keyframe_paths,
+                )
             i2v_jobs.append(
                 {
                     "cut": cut,
                     "ref_hash": ref_hash,
                     "write_key": write_key,
                     "prefilled": prefilled,
+                    "fal_request": fal_request,
                 }
             )
 
@@ -320,6 +334,7 @@ def paid_generation_node(
             uncached_count,
             cost_estimator=cost_estimator,
             fal_adapter=fal_adapter,
+            use_live_pricing=bool(state.get("gate3_use_live_pricing")),
             require_live_pricing=bool(state.get("gate3_require_live_pricing")),
         )
         if estimated_usd > max_run_budget_usd:
@@ -346,12 +361,7 @@ def paid_generation_node(
         def _generate_clip_only(job: dict[str, Any]) -> tuple[int, str, str]:
             cut = job["cut"]
             ref_hash = job["ref_hash"]
-            fal_request = resolve_i2v_fal_request_inputs(
-                manifest=manifest,
-                cut=cut,
-                artifact_dir=root,
-                keyframe_paths=keyframe_paths,
-            )
+            fal_request = job["fal_request"] or {}
             try:
                 artifact_path = ex.i2v.generate_clip(
                     cut,
@@ -443,7 +453,7 @@ def paid_generation_node(
                 artifact_dir=root,
             ),
         )
-    except FalUnpriceableError as exc:
+    except FalBudgetExceededError as exc:
         detail = str(exc)
         return {
             "credits_spent": budget.credits_spent,
@@ -454,8 +464,8 @@ def paid_generation_node(
             "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
             **_hist(state, node, detail),
         }
-    except FalBudgetExceededError as exc:
-        detail = str(exc)
+    except FalUnpriceableError as exc:
+        detail = f"Gate 3 fal pricing guard failed: {exc}"
         return {
             "credits_spent": budget.credits_spent,
             "paid_retry_counts": budget.retry_counts,
@@ -463,6 +473,28 @@ def paid_generation_node(
             "next_node": "end",
             "outcome": "BUDGET_EXCEEDED",
             "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            **_hist(state, node, detail),
+        }
+    except FalQueueError as exc:
+        detail = f"Gate 3 fal pricing guard failed: {exc}"
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": cut_paths,
+            "next_node": "end",
+            "outcome": "BUDGET_EXCEEDED",
+            "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            **_hist(state, node, detail),
+        }
+    except FalValidationError as exc:
+        detail = str(exc)
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": cut_paths,
+            "next_node": "end",
+            "outcome": "REJECTED_SPEC",
+            "failures": [make_production_failure(node, "REJECTED_SPEC", detail)],
             **_hist(state, node, detail),
         }
     except BudgetExceededError as exc:

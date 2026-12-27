@@ -21,6 +21,7 @@ from workflow.production.providers.fal_adapter import (
     FalI2VBatchRequest,
     FalQueueAdapter,
     FalSubmitResponse,
+    FalUnpriceableError,
     FalValidationError,
     estimate_cost_local,
     validate_webhook_url,
@@ -211,7 +212,7 @@ def test_historical_manifest_without_asset_fields_still_loads():
 def test_parse_pricing_rejects_partial_estimate():
     from workflow.production.providers.fal_adapter import FalQueueAdapter
 
-    with pytest.raises(FalValidationError, match="partial"):
+    with pytest.raises(FalUnpriceableError, match="partial"):
         FalQueueAdapter._parse_pricing_response(
             {
                 "cost_total": 0.0,

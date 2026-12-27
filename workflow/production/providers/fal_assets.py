@@ -103,7 +103,7 @@ def resolve_start_frame_for_cut(
         for reg in CANPITCH_FAL_ASSETS.values():
             if reg.asset_id == start_frame_asset_id:
                 return reg.cdn_url
-        raise KeyError(f"unknown start_frame_asset_id: {start_frame_asset_id!r}")
+        return None
     if hero_asset_handle:
         return resolve_handle_cdn_url(hero_asset_handle)
     return fallback_url
