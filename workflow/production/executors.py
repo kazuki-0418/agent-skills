@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from .fal_clip_urls import write_i2v_fal_video_url
 from .manifest import CutI2VSpec, ProductionManifest
 
 
@@ -113,6 +114,10 @@ class FakeI2VGenerator:
         self.calls.append(f"i2v:{cut.cut_index}:{reference_hash}")
         path = artifact_dir / f"cut_{cut.cut_index}_i2v.mp4"
         path.write_bytes(b"FAKE_I2V_MP4")
+        write_i2v_fal_video_url(
+            path,
+            f"https://fake.fal.test/cuts/{cut.cut_index}/{reference_hash[:16]}.mp4",
+        )
         return path
 
     def credit_cost(self) -> float:

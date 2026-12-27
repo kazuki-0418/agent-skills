@@ -78,14 +78,16 @@ class IdempotencyCache:
         prompt: str,
         duration_sec: float,
         loop: bool,
+        reference_hash: str = "",
     ) -> str:
         """Deterministic idempotency key for room-tone / standard SFX cues."""
-        return normalized_hash(
-            {
-                "operation": "fal_audio_cue",
-                "model": model,
-                "prompt": prompt.strip(),
-                "duration_sec": round(float(duration_sec), 4),
-                "loop": bool(loop),
-            }
-        )
+        payload: dict[str, Any] = {
+            "operation": "fal_audio_cue",
+            "model": model,
+            "prompt": prompt.strip(),
+            "duration_sec": round(float(duration_sec), 4),
+            "loop": bool(loop),
+        }
+        if reference_hash:
+            payload["reference_hash"] = reference_hash
+        return normalized_hash(payload)

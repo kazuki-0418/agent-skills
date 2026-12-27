@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from .budget import BudgetGuard
-from .idempotency import IdempotencyCache
+from .editing_specs import cut_timeline_start_sec
+from .fal_clip_urls import read_i2v_fal_video_url
+from .idempotency import IdempotencyCache, bytes_sha256
 from .manifest import ProductionManifest
 from .providers.constants import FAL_SFX_MODEL, FAL_V2A_MODEL
 from .providers.cost import estimate_sfx_cue_cost_usd, estimate_v2a_cost_usd
-from .providers.fal_adapter import FalQueueAdapter
+from .providers.fal_adapter import FalQueueAdapter, FalValidationError
 
 DEFAULT_SFX_CREDITS = 0.5
 
@@ -71,51 +73,60 @@ def produce_edit_spec_audio_cues(
                 "gain_db": cue.gain_db,
                 "kind": cue.kind,
                 "artifact_path": rel,
+                "cut_index": None,
                 "estimated_usd": estimate_sfx_cue_cost_usd(cue.duration_sec, endpoint_id=model_id),
             }
         )
 
-    clip_sec = float(manifest.default_i2v_duration_sec)
     for cut_edit in edit_spec.cuts:
         if not cut_edit.require_video_sync_sfx:
             continue
         idx = cut_edit.cut_index
         clip_path = (cut_paths_by_index or {}).get(idx)
+        clip_hash = ""
+        if clip_path is not None and clip_path.is_file():
+            clip_hash = bytes_sha256(clip_path.read_bytes())
+        clip_sec = float(cut_edit.duration_sec)
         v2a_key = cache.audio_cue_key(
             model=FAL_V2A_MODEL,
             prompt=f"v2a_cut_{idx}",
             duration_sec=clip_sec,
             loop=False,
+            reference_hash=clip_hash,
         )
         cue_id = f"mirelo_v2a_cut_{idx}"
+        start_sec = cut_timeline_start_sec(manifest, idx)
         cached = cache.get(v2a_key)
         if cached:
             rel = str(cached)
         else:
             v2a_cost = sfx_credit_cost * 2
             budget.ensure_can_charge(v2a_cost, label=f"mirelo v2a cut {idx}")
-            budget.charge(v2a_cost, label=f"mirelo v2a cut {idx}")
+            https_url = read_i2v_fal_video_url(clip_path) if clip_path is not None else None
+            if fal_adapter is not None:
+                if not https_url:
+                    raise FalValidationError(
+                        f"cut {idx}: missing I2V fal URL sidecar for require_video_sync_sfx "
+                        f"(expected {clip_path})"
+                    )
+                fal_adapter.submit_video_to_audio(
+                    video_url=https_url,
+                    duration_sec=clip_sec,
+                )
             out = artifact_dir / "audio" / f"{cue_id}.wav"
             out.parent.mkdir(parents=True, exist_ok=True)
-            if fal_adapter is not None and clip_path is not None:
-                sidecar = clip_path.with_suffix(".fal_url.txt")
-                if sidecar.is_file():
-                    https_url = sidecar.read_text(encoding="utf-8").strip()
-                    if https_url.startswith("https://"):
-                        fal_adapter.submit_video_to_audio(
-                            video_url=https_url,
-                            duration_sec=clip_sec,
-                        )
             out.write_bytes(b"FAKE_V2A_WAV")
             rel = str(out.relative_to(artifact_dir))
+            budget.charge(v2a_cost, label=f"mirelo v2a cut {idx}")
             cache.put_completed(v2a_key, rel)
         tracks.append(
             {
                 "cue_id": cue_id,
-                "start_sec": 0.0,
+                "start_sec": start_sec,
                 "duration_sec": clip_sec,
                 "kind": "sfx",
                 "artifact_path": rel,
+                "cut_index": idx,
                 "estimated_usd": estimate_v2a_cost_usd(clip_sec),
             }
         )

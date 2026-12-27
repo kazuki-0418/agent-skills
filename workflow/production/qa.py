@@ -415,35 +415,40 @@ class MechanicalRenderVerifier:
             for entry in raw:
                 if isinstance(entry, (list, tuple)) and len(entry) >= 3:
                     silence_intervals.append((float(entry[0]), float(entry[1]), float(entry[2])))
-        elif not is_fake and shutil.which("ffmpeg") and manifest.get("edit_spec"):
-            try:
-                proc = subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-hide_banner",
-                        "-nostats",
-                        "-i",
-                        str(mp4_path),
-                        "-af",
-                        f"silencedetect=noise={DEFAULT_SILENCE_THRESHOLD_DB}dB:d=0.3",
-                        "-f",
-                        "null",
-                        "-",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=90,
+        elif not is_fake and manifest.get("edit_spec"):
+            if not shutil.which("ffmpeg"):
+                errors.append(
+                    "ffmpeg required for edit_spec silencedetect QA but not found on PATH"
                 )
-                silence_intervals = parse_ffmpeg_silencedetect(
-                    proc.stderr, file_duration_sec=duration
-                )
-                if proc.returncode not in (0, None) and not silence_intervals:
-                    errors.append(
-                        f"silencedetect failed for edit_spec render (exit {proc.returncode})"
+            else:
+                try:
+                    proc = subprocess.run(
+                        [
+                            "ffmpeg",
+                            "-hide_banner",
+                            "-nostats",
+                            "-i",
+                            str(mp4_path),
+                            "-af",
+                            f"silencedetect=noise={DEFAULT_SILENCE_THRESHOLD_DB}dB:d=0.3",
+                            "-f",
+                            "null",
+                            "-",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=90,
                     )
-            except (subprocess.SubprocessError, OSError) as exc:
-                errors.append(f"silencedetect could not run for edit_spec render: {exc}")
+                    silence_intervals = parse_ffmpeg_silencedetect(
+                        proc.stderr, file_duration_sec=duration
+                    )
+                    if proc.returncode not in (0, None) and not silence_intervals:
+                        errors.append(
+                            f"silencedetect failed for edit_spec render (exit {proc.returncode})"
+                        )
+                except (subprocess.SubprocessError, OSError) as exc:
+                    errors.append(f"silencedetect could not run for edit_spec render: {exc}")
         errors.extend(check_no_extended_silence(silence_intervals))
 
         if manifest.get("require_video_call_join_sfx"):

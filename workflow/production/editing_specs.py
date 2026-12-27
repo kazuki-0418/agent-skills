@@ -314,6 +314,24 @@ def _sec_to_frames(sec: float, fps: int, *, min_frames: int = 1) -> int:
     return max(min_frames, int(round(sec * fps)))
 
 
+def cut_timeline_start_sec(manifest: Any, cut_index: int) -> float:
+    """Timeline start (seconds) for a cut in ``edit_spec`` order, including transition overlap."""
+    if manifest.edit_spec is None:
+        return 0.0
+    spec = manifest.edit_spec
+    fps = spec.fps
+    timeline_sec = 0.0
+    for idx, cut_edit in enumerate(spec.cuts):
+        if idx > 0:
+            trans_frames = cut_edit.transition_in.duration_frames
+            if trans_frames > 0:
+                timeline_sec -= trans_frames / fps
+        if cut_edit.cut_index == cut_index:
+            return timeline_sec
+        timeline_sec += cut_edit.duration_sec
+    return 0.0
+
+
 def export_remotion_timeline_props(manifest: Any) -> dict[str, Any]:
     """Frame-based JSON props for Remotion ``TransitionSeries`` consumption."""
     if manifest.edit_spec is None:

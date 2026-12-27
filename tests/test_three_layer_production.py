@@ -10,6 +10,8 @@ import pytest
 
 from conftest import CANPITCH_BRIEF
 from test_canpitch_reel_domain import REEL
+from workflow.production.audio_cues import produce_edit_spec_audio_cues
+from workflow.production.budget import BudgetGuard
 from workflow.production.editing_specs import (
     AudioCueSpec,
     CameraMotionSpec,
@@ -21,9 +23,11 @@ from workflow.production.editing_specs import (
     RetentionSegment,
     TextAnimationSpec,
     TransitionSpec,
+    cut_timeline_start_sec,
     export_remotion_timeline_props,
     validate_retention_plan,
 )
+from workflow.production.fal_clip_urls import read_i2v_fal_video_url, write_i2v_fal_video_url
 from workflow.production.idempotency import IdempotencyCache
 from workflow.production.manifest import ProductionManifest
 from workflow.production.providers.constants import FAL_SFX_MODEL, FAL_V2A_MODEL
@@ -41,6 +45,7 @@ from workflow.production.providers.fal_adapter import (
 )
 from workflow.production.providers.gate3_pricing import gate3_i2v_estimate_usd
 from workflow.production.qa import (
+    MechanicalRenderVerifier,
     check_no_extended_silence,
     check_required_sfx_present,
     check_source_i2v_audio_muted,
@@ -236,6 +241,81 @@ def test_fal_submit_video_to_audio_validation():
     assert payload["preserve_speech"] is False
 
 
+def test_cut_timeline_start_sec_honors_transition_overlap():
+    manifest = _manifest_with_layers()
+    manifest.edit_spec.cuts[1].transition_in.duration_frames = 9
+    assert cut_timeline_start_sec(manifest, 0) == pytest.approx(0.0)
+    assert cut_timeline_start_sec(manifest, 1) == pytest.approx(2.0 - 9 / 30)
+
+
+def test_v2a_cache_key_includes_clip_bytes(tmp_path: Path):
+    cache = IdempotencyCache(tmp_path / "idem")
+    clip = tmp_path / "cut_0_i2v.mp4"
+    clip.write_bytes(b"v1")
+    h1 = clip.read_bytes()
+    from workflow.production.idempotency import bytes_sha256
+
+    k1 = cache.audio_cue_key(
+        model=FAL_V2A_MODEL,
+        prompt="v2a_cut_0",
+        duration_sec=2.0,
+        loop=False,
+        reference_hash=bytes_sha256(h1),
+    )
+    clip.write_bytes(b"v2")
+    k2 = cache.audio_cue_key(
+        model=FAL_V2A_MODEL,
+        prompt="v2a_cut_0",
+        duration_sec=2.0,
+        loop=False,
+        reference_hash=bytes_sha256(clip.read_bytes()),
+    )
+    assert k1 != k2
+
+
+def test_produce_v2a_submits_and_places_on_timeline(tmp_path: Path):
+    art = tmp_path / "art"
+    art.mkdir()
+    manifest = _manifest_with_layers()
+    manifest.edit_spec.cuts[0].require_video_sync_sfx = True
+    clip = art / "cut_0_i2v.mp4"
+    clip.write_bytes(b"clip-bytes")
+    write_i2v_fal_video_url(clip, "https://cdn.example/cut0.mp4")
+    v2a_submits: list[dict] = []
+    adapter = FalQueueAdapter(api_key="k")
+    adapter.submit_sfx = lambda **kw: FalSubmitResponse(  # type: ignore[method-assign]
+        request_id="sfx", status_url=None, response_url=None, raw={}
+    )
+    adapter.submit_video_to_audio = lambda **kw: (  # type: ignore[method-assign]
+        v2a_submits.append(kw)
+        or FalSubmitResponse(request_id="v2a", status_url=None, response_url=None, raw={})
+    )
+    budget = BudgetGuard(max_credits=100.0, credits_spent=0.0, per_cut_retry_limit=3)
+    cache = IdempotencyCache(art / "idem")
+    tracks = produce_edit_spec_audio_cues(
+        manifest,
+        artifact_dir=art,
+        cache=cache,
+        budget=budget,
+        fal_adapter=adapter,
+        cut_paths_by_index={0: clip},
+    )
+    assert len(v2a_submits) == 1
+    assert v2a_submits[0]["video_url"].startswith("https://")
+    v2a_track = next(t for t in tracks if t["cue_id"] == "mirelo_v2a_cut_0")
+    assert v2a_track["start_sec"] == pytest.approx(cut_timeline_start_sec(manifest, 0))
+    assert read_i2v_fal_video_url(clip) == "https://cdn.example/cut0.mp4"
+
+
+def test_fake_i2v_writes_fal_url_sidecar(tmp_path: Path):
+    manifest = _manifest_with_layers()
+    ex = default_fake_executors().i2v
+    cut = manifest.cuts[0]
+    path = ex.generate_clip(cut, artifact_dir=tmp_path, reference_hash="abc" * 8)
+    url = read_i2v_fal_video_url(path)
+    assert url and url.startswith("https://")
+
+
 def test_audio_cue_cache_key_idempotent(tmp_path):
     cache = IdempotencyCache(tmp_path / "idem")
     k1 = cache.audio_cue_key(model=FAL_SFX_MODEL, prompt="room", duration_sec=8.0, loop=True)
@@ -393,6 +473,25 @@ def test_e2e_edit_spec_gate3_render_and_gate4_qa(tmp_path: Path):
     qa_state.update(post_render_qa_node(qa_state))
     qa = qa_state
     assert qa["qa_passed"] is True
+
+
+def test_edit_spec_qa_fails_without_ffmpeg(tmp_path: Path, monkeypatch):
+    art = tmp_path / "art"
+    art.mkdir()
+    mp4 = art / "final.mp4"
+    mp4.write_bytes(b"x")
+    meta = {"width": 1080, "height": 1920, "duration_sec": 10.0, "has_audio": True}
+    mp4.with_suffix(".meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    manifest = _manifest_with_layers().model_dump()
+    monkeypatch.setattr("workflow.production.qa.shutil.which", lambda _: None)
+    errors = MechanicalRenderVerifier().verify(
+        mp4_path=mp4,
+        artifact_dir=art,
+        manifest=manifest,
+        keyframe_paths=[],
+        expected_lines=manifest.get("expected_spoken_lines") or [],
+    )
+    assert any("ffmpeg required" in e for e in errors)
 
 
 def test_fal_submit_no_post_retry_on_5xx():
