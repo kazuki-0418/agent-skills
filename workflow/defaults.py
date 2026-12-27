@@ -114,7 +114,7 @@ class ClaudeCodeGenerator:
         else:
             prompt_payload["vault_notes"] = state.get("vault_context", [])
             prompt_payload["research_context"] = state.get("research_context", "")
-            prompt_payload["previous_draft"] = None
+            prompt_payload["previous_draft"] = previous_draft
         return run_claude_cli(
             system_prompt=(
                 f"You write a {domain.name}. {domain.generation_guidelines}\n"

@@ -118,6 +118,7 @@ def test_generator_after_research_keeps_full_context():
     payload = calls[0]
     assert payload["vault_notes"] == state["vault_context"]
     assert payload["research_context"] == "fresh research"
+    assert payload["previous_draft"] == VALID_DRAFT
 
 
 def test_cli_metadata_extraction_from_envelope():
