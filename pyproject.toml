@@ -5,6 +5,7 @@ description = "Obsidian load -> research -> generate -> validate -> critic -> Ob
 requires-python = ">=3.11"
 dependencies = [
     "langgraph>=1.0,<2",
+    "langgraph-checkpoint-sqlite>=3.2,<4",
     "pydantic>=2.12,<3",
     "pydantic-ai>=2.0,<3",
     "pyyaml>=6,<7",

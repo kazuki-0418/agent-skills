@@ -6,14 +6,16 @@ import argparse
 import json
 import os
 import sys
-
 from pathlib import Path
+from typing import Any
 
 from . import DOMAINS, build_graph, get_domain, initial_state
 from .domains.canpitch_reel_brief import load_brief_file
-from ._critic import CriticError
+from ._critic import ClaudeCodeCLIBackend, CriticError, CriticReviewer
+from .checkpointing import open_sqlite_checkpointer
+from .defaults import ClaudeCodeGenerator, ClaudeCodeResearcher
 from .nodes import ResearchError
-from .state import DEFAULT_MAX_RETRIES
+from .state import DEFAULT_MAX_RETRIES, WorkflowState
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,6 +43,18 @@ def main(argv: list[str] | None = None) -> int:
         metavar="PATH",
         help="structured pre-production brief (YAML/JSON or markdown with YAML frontmatter)",
     )
+    parser.add_argument("--researcher-model", help="Claude model for the researcher CLI")
+    parser.add_argument("--generator-model", help="Claude model for the generator CLI")
+    parser.add_argument("--critic-model", help="Claude model for the critic CLI")
+    parser.add_argument(
+        "--checkpoint-db",
+        metavar="PATH",
+        help="SQLite path for LangGraph checkpoints (resume with the same --thread-id)",
+    )
+    parser.add_argument(
+        "--thread-id",
+        help="LangGraph thread id for checkpointing (default: a new uuid per run)",
+    )
     args = parser.parse_args(argv)
     domain = get_domain(args.domain)
     brief: dict | None = None
@@ -64,8 +78,35 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as exc:
         parser.error(str(exc))
+    build_kwargs: dict[str, Any] = {"vault": args.vault, "domain": domain}
+    if args.researcher_model:
+        build_kwargs["researcher"] = ClaudeCodeResearcher(model=args.researcher_model)
+    if args.generator_model:
+        build_kwargs["generator"] = ClaudeCodeGenerator(model=args.generator_model)
+    if args.critic_model:
+        build_kwargs["critic"] = CriticReviewer(
+            backend=ClaudeCodeCLIBackend(model=args.critic_model),
+            speculative_words=domain.draft_model.speculative_words,
+        )
+    if args.checkpoint_db:
+        try:
+            build_kwargs["checkpointer"] = open_sqlite_checkpointer(args.checkpoint_db)
+        except (OSError, RuntimeError) as exc:
+            parser.error(str(exc))
+    run_config: dict[str, Any] | None = None
+    if args.checkpoint_db or args.thread_id:
+        from uuid import uuid4
+
+        run_config = {"configurable": {"thread_id": args.thread_id or str(uuid4())}}
     try:
-        for update in build_graph(vault=args.vault, domain=domain).stream(state, stream_mode="updates"):
+        graph = build_graph(**build_kwargs)
+        run_input: WorkflowState | None = state
+        if run_config and build_kwargs.get("checkpointer"):
+            snapshot = graph.get_state(run_config)
+            if snapshot.values and snapshot.next:
+                run_input = None
+                state = dict(snapshot.values)
+        for update in graph.stream(run_input, stream_mode="updates", config=run_config or None):
             for node, change in update.items():
                 state.update(change)
                 print(f"[{node}] {change['history'][-1]['detail']}", file=sys.stderr)

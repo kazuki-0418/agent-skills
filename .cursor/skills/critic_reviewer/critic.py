@@ -333,8 +333,23 @@ def build_cli_command(
     return command
 
 
-def parse_cli_output(stdout: str, *, structured: bool) -> Any:
-    """Return the structured output (or the text result), raising on anything else."""
+_CLI_TELEMETRY_KEYS = ("usage", "total_cost_usd", "duration_ms")
+_last_cli_metadata: dict[str, Any] | None = None
+
+
+def consume_cli_metadata() -> dict[str, Any] | None:
+    """Telemetry from the most recent ``run_claude_cli`` call, if the JSON envelope included it."""
+    global _last_cli_metadata
+    meta, _last_cli_metadata = _last_cli_metadata, None
+    return meta
+
+
+def _cli_metadata_from_envelope(envelope: Mapping[str, Any]) -> dict[str, Any] | None:
+    meta = {key: envelope[key] for key in _CLI_TELEMETRY_KEYS if key in envelope}
+    return meta or None
+
+
+def _result_envelope(stdout: str) -> dict[str, Any]:
     try:
         envelope = json.loads(stdout)
     except json.JSONDecodeError as exc:
@@ -349,6 +364,14 @@ def parse_cli_output(stdout: str, *, structured: bool) -> Any:
         raise ClaudeCLIError(
             f"claude reported failure ({envelope.get('subtype')}): {str(envelope.get('result'))[:500]}"
         )
+    return envelope
+
+
+def parse_cli_output(stdout: str, *, structured: bool) -> Any:
+    """Return the structured output (or the text result), raising on anything else."""
+    global _last_cli_metadata
+    envelope = _result_envelope(stdout)
+    _last_cli_metadata = _cli_metadata_from_envelope(envelope)
 
     if structured and envelope.get("structured_output") is not None:
         return envelope["structured_output"]
@@ -374,6 +397,8 @@ def run_claude_cli(
     timeout: float = 600,
 ) -> Any:
     """Run ``claude -p`` once in a new session on the logged-in subscription."""
+    global _last_cli_metadata
+    _last_cli_metadata = None
     command = build_cli_command(
         system_prompt=system_prompt, json_schema=json_schema, model=model, tools=tools
     )

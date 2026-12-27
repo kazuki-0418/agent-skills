@@ -11,7 +11,7 @@ import os
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -101,6 +101,70 @@ def _trim(text: str, limit: int) -> str:
     return text[: limit - len(_TRIMMED)] + _TRIMMED
 
 
+def _parse_note_timestamp(value: Any) -> float | None:
+    """Sort key from frontmatter ``reviewed_at`` or ``created``."""
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        else:
+            value = value.astimezone(timezone.utc)
+        return value.timestamp()
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc).timestamp()
+    if isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            else:
+                parsed = parsed.astimezone(timezone.utc)
+            return parsed.timestamp()
+        except ValueError:
+            pass
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(text[:10], fmt).replace(tzinfo=timezone.utc).timestamp()
+            except ValueError:
+                continue
+    return None
+
+
+def _note_frontmatter_timestamp(note: VaultNote) -> float | None:
+    for key in ("reviewed_at", "created"):
+        if stamp := _parse_note_timestamp(note.meta.get(key)):
+            return stamp
+    return None
+
+
+def _failure_log_tags(note: VaultNote) -> set[str]:
+    return {normalize(tag) for tag in _scalar_texts(note.meta.get("tags"))}
+
+
+def _is_runtime_failure_log(note: VaultNote) -> bool:
+    """Runtime failure logs from ``VaultWriter.log_failure`` / ``compose_failure``."""
+    if note.kind != "mistakes":
+        return False
+    if note.meta.get("pinned") is True:
+        return False
+    if note.path.startswith(f"{MISTAKES}/logs/"):
+        return True
+    note_type = note.meta.get("type")
+    if note_type == "failure_log":
+        return True
+    if isinstance(note_type, str) and note_type and note_type != "failure_log":
+        return False
+    # Legacy compose_failure logs: llm-wiki + mistake tags and a failures list.
+    tags = _failure_log_tags(note)
+    if normalize("llm-wiki") in tags and normalize("mistake") in tags and isinstance(
+        note.meta.get("failures"), list
+    ):
+        return True
+    return False
+
+
 class VaultReader:
     def __init__(self, root: str | Path, max_chars: int = DEFAULT_MAX_CHARS) -> None:
         if max_chars < 1:
@@ -163,14 +227,15 @@ class VaultReader:
         return [note for note in self.notes("wiki") if note.covers(topic)]
 
     def recent_wiki_notes(self, limit: int = 3, *, reel_scripts_only: bool = False) -> list[VaultNote]:
-        """Up to ``limit`` newest ``wiki/`` notes by mtime, excluding ``wiki/index.md``.
+        """Up to ``limit`` newest ``wiki/`` notes, excluding ``wiki/index.md``.
 
+        Sort by frontmatter ``reviewed_at`` or ``created`` (descending), falling back to file mtime.
         When ``reel_scripts_only``, keep only notes tagged ``canpitch-reel-script`` (workflow saves).
         """
         if limit < 1:
             return []
         index = (self.root / WIKI / INDEX).resolve()
-        dated: list[tuple[float, VaultNote]] = []
+        dated: list[tuple[tuple[float, float, str], VaultNote]] = []
         for path in self._paths("wiki"):
             try:
                 if path.resolve() == index:
@@ -181,9 +246,13 @@ class VaultReader:
                 if reel_scripts_only and not _is_canpitch_reel_script(note):
                     continue
                 try:
-                    dated.append((path.stat().st_mtime, note))
+                    mtime = path.stat().st_mtime
                 except OSError as exc:
                     logger.warning("skipped wiki note %s: %s", note.path, exc)
+                    continue
+                fm = _note_frontmatter_timestamp(note)
+                sort_key = (fm if fm is not None else mtime, mtime, note.path)
+                dated.append((sort_key, note))
         dated.sort(key=lambda item: item[0], reverse=True)
         return [note for _, note in dated[:limit]]
 
@@ -220,7 +289,7 @@ class VaultReader:
         """
         searches = [topic, *queries]
         ranked: list[tuple[tuple, VaultNote]] = []
-        mistakes_total = 0
+        runtime_mistakes: list[VaultNote] = []
         for kind in ("wiki", "agents", "playbooks", "mistakes"):
             for note in self.notes(kind):
                 score = _relevance(note, searches)
@@ -228,12 +297,28 @@ class VaultReader:
                     continue
                 own = kind == "wiki" and note.covers(topic)
                 priority = 0 if own else {"agents": 1, "playbooks": 2, "mistakes": 3, "wiki": 4}[kind]
+                if kind == "mistakes" and _is_runtime_failure_log(note):
+                    runtime_mistakes.append(note)
+                    continue
                 # Mistakes are guardrails: never rank them below each other by topic relevance.
                 order = (priority, note.path) if kind == "mistakes" else (priority, -score, note.path)
                 ranked.append((order, note))
-                if kind == "mistakes":
-                    mistakes_total += 1
         ranked.sort(key=lambda item: item[0])
+        root = self.root
+
+        def _runtime_sort_key(note: VaultNote) -> tuple[float, float, str]:
+            path = root / note.path
+            mtime = 0.0
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                pass
+            fm = _note_frontmatter_timestamp(note)
+            return (fm if fm is not None else mtime, mtime, note.path)
+
+        runtime_ranked = sorted(runtime_mistakes, key=_runtime_sort_key, reverse=True)
+        for note in runtime_ranked:
+            ranked.append(((3, 1, note.path), note))
 
         recent_notes: list[VaultNote] = []
         if recent_wiki_count > 0:
@@ -241,13 +326,16 @@ class VaultReader:
         recent_ranks = {note.path: str(rank) for rank, note in enumerate(recent_notes, start=1)}
 
         context, remaining = [], self.max_chars
-        mistakes_left = mistakes_total
+        runtime_left = len(runtime_ranked)
         per_note_cap = max(self.max_chars // 3, 1)
         for _, note in ranked:
-            if note.kind == "mistakes":
-                # Split the remaining budget across all mistakes so one failure log cannot hide guardrails.
-                limit = min(remaining, per_note_cap, max(remaining // mistakes_left, 1))
-                mistakes_left -= 1
+            if note.kind == "mistakes" and _is_runtime_failure_log(note):
+                # Split only the remaining budget across runtime failure logs (newest first).
+                limit = min(remaining, per_note_cap, max(remaining // runtime_left, 1))
+                runtime_left -= 1
+            elif note.kind == "mistakes":
+                # Permanent guardrails: full per-note cap, never divided by failure-log count.
+                limit = min(remaining, per_note_cap)
             else:
                 limit = min(remaining, per_note_cap)
             content = _trim(note.body.strip(), limit)
