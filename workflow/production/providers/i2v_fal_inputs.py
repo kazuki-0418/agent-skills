@@ -23,6 +23,19 @@ def _keyframe_reference_path(
     return rel
 
 
+def validate_pending_i2v_asset_refs(
+    *,
+    manifest: ProductionManifest,
+    pending_cuts: list[CutI2VSpec],
+) -> None:
+    """Validate symbolic asset handles for all uncached cuts before any paid I2V POST."""
+    if not pending_cuts:
+        return
+    hero_handle = manifest.hero_asset_handle
+    if hero_handle and fal_assets.get_registered_asset(hero_handle) is None:
+        raise FalValidationError(f"unknown hero_asset_handle: {hero_handle!r}")
+
+
 def resolve_i2v_fal_request_inputs(
     *,
     manifest: ProductionManifest,

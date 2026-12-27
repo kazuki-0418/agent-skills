@@ -670,6 +670,7 @@ def _failure_themes(text: str) -> list[str]:
     for pat in (
         r"REJECTED_SPEC",
         r"BUDGET_EXCEEDED",
+        r"PRICING_UNAVAILABLE",
         r"QA_FAILED",
         r"static-slideshow",
         r"character-motion",

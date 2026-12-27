@@ -23,7 +23,10 @@ from .providers.fal_adapter import (
     FalValidationError,
 )
 from .providers.gate3_pricing import gate3_i2v_estimate_usd
-from .providers.i2v_fal_inputs import resolve_i2v_fal_request_inputs
+from .providers.i2v_fal_inputs import (
+    resolve_i2v_fal_request_inputs,
+    validate_pending_i2v_asset_refs,
+)
 from .providers.manifest_compat import coerce_production_manifest
 from .qa import MechanicalRenderVerifier, RenderVerifier
 from .cli_support import keyframe_reference_hash, parse_gate_resume
@@ -309,23 +312,26 @@ def paid_generation_node(
             prefilled = None
             if cached_rel is not None:
                 prefilled = str((root / cached_rel).relative_to(root))
-            fal_request: dict[str, Any] | None = None
-            if prefilled is None:
-                fal_request = resolve_i2v_fal_request_inputs(
-                    manifest=manifest,
-                    cut=cut,
-                    artifact_dir=root,
-                    keyframe_paths=keyframe_paths,
-                )
             i2v_jobs.append(
                 {
                     "cut": cut,
                     "ref_hash": ref_hash,
                     "write_key": write_key,
                     "prefilled": prefilled,
-                    "fal_request": fal_request,
+                    "fal_request": None,
                 }
             )
+
+        pending_for_assets = [job["cut"] for job in i2v_jobs if job["prefilled"] is None]
+        validate_pending_i2v_asset_refs(manifest=manifest, pending_cuts=pending_for_assets)
+        for job in i2v_jobs:
+            if job["prefilled"] is None:
+                job["fal_request"] = resolve_i2v_fal_request_inputs(
+                    manifest=manifest,
+                    cut=job["cut"],
+                    artifact_dir=root,
+                    keyframe_paths=keyframe_paths,
+                )
 
         uncached_count = sum(1 for job in i2v_jobs if job["prefilled"] is None)
         max_run_budget_usd = float(state.get("max_run_budget_usd", 5.0))
@@ -471,8 +477,8 @@ def paid_generation_node(
             "paid_retry_counts": budget.retry_counts,
             "cut_video_paths": cut_paths,
             "next_node": "end",
-            "outcome": "BUDGET_EXCEEDED",
-            "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            "outcome": "PRICING_UNAVAILABLE",
+            "failures": [make_production_failure(node, "PRICING_UNAVAILABLE", detail)],
             **_hist(state, node, detail),
         }
     except FalQueueError as exc:
@@ -482,8 +488,8 @@ def paid_generation_node(
             "paid_retry_counts": budget.retry_counts,
             "cut_video_paths": cut_paths,
             "next_node": "end",
-            "outcome": "BUDGET_EXCEEDED",
-            "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            "outcome": "PRICING_UNAVAILABLE",
+            "failures": [make_production_failure(node, "PRICING_UNAVAILABLE", detail)],
             **_hist(state, node, detail),
         }
     except FalValidationError as exc:

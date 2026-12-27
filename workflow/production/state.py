@@ -14,6 +14,7 @@ ProductionOutcome = Literal[
     "REJECTED_SPEC",
     "QA_FAILED",
     "BUDGET_EXCEEDED",
+    "PRICING_UNAVAILABLE",
     "MAX_RETRIES",
     "AWAITING_CHEAP_APPROVAL",
     "AWAITING_PUBLISH_GO",

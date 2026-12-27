@@ -13,7 +13,9 @@ from .fal_adapter import (
     FAL_PRICING_MAX_ITEMS_PER_REQUEST,
     FalPricingEstimateResult,
     FalQueueAdapter,
+    FalQueueError,
     FalUnpriceableError,
+    FalValidationError,
     estimate_cost_local,
 )
 
@@ -47,7 +49,14 @@ def _estimate_live_usd_batched(
     merged_raw: list[dict] = []
     for offset in range(0, len(items), FAL_PRICING_MAX_ITEMS_PER_REQUEST):
         chunk = items[offset : offset + FAL_PRICING_MAX_ITEMS_PER_REQUEST]
-        result = adapter.estimate_cost(chunk, account_pricing=True)
+        try:
+            result = adapter.estimate_cost(chunk, account_pricing=True)
+        except FalUnpriceableError:
+            raise
+        except FalQueueError as exc:
+            raise FalUnpriceableError(f"fal live pricing unavailable: {exc}") from exc
+        except FalValidationError as exc:
+            raise FalUnpriceableError(f"fal live pricing invalid: {exc}") from exc
         total += result.total_cost_usd
         merged_lines.extend(result.items)
         merged_raw.append(result.raw)

@@ -34,7 +34,16 @@ FAL_I2V_BATCH_MAX_ITEMS = 16
 FAL_PRICING_MAX_ITEMS_PER_REQUEST = 20
 
 _INCOMPLETE_PRICING_STATUSES = frozenset(
-    {"partial", "not_supported", "error", "failed", "failure", "unsupported"}
+    {
+        "partial",
+        "not_supported",
+        "error",
+        "failed",
+        "failure",
+        "unsupported",
+        "unavailable",
+        "warned",
+    }
 )
 
 
@@ -454,6 +463,14 @@ class FalQueueAdapter:
         expected_item_count: int,
     ) -> None:
         top_status = str(parsed.get("status") or "").strip().lower()
+        if not top_status:
+            for line in lines:
+                line_status = str(line.raw.get("status") or "").strip().lower()
+                if line_status in _INCOMPLETE_PRICING_STATUSES:
+                    raise FalUnpriceableError(
+                        f"incomplete fal pricing line for {line.endpoint_id!r} "
+                        f"(status={line_status!r}, top-level status missing)"
+                    )
         if top_status in _INCOMPLETE_PRICING_STATUSES:
             raise FalUnpriceableError(f"incomplete fal pricing estimate (status={top_status!r})")
         top_error = parsed.get("error")
