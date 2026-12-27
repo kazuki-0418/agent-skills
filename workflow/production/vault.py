@@ -5,10 +5,19 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from integrations.obsidian import VaultError, VaultWriter
+from pathlib import Path
+
+from integrations.obsidian import VaultError, VaultReader, VaultWriter
 
 from ..notes import compose_failure
 from ..state import Failure
+from .learning import (
+    build_production_tags,
+    compose_winning_recipe,
+    load_distilled_memory_context,
+    load_winners_context,
+    persist_production_tags,
+)
 from .state import ProductionFailure, ProductionState
 
 
@@ -74,6 +83,44 @@ def log_production_failures_to_vault(
     resolved = state.get("outcome") == "PASS"
     title, meta, body = compose_production_failure(state, failures, resolved=resolved)
     return writer.log_failure(title, meta, body)
+
+
+def load_production_vault_context(
+    vault_root: Path,
+    reader: VaultReader,
+    topic: str,
+) -> list[dict[str, str]]:
+    """mistakes/ via reader plus distilled index and recent winners/."""
+    base: list[dict[str, str]] = list(reader.load_context(topic, []))
+    base.extend(load_distilled_memory_context(vault_root))
+    base.extend(load_winners_context(vault_root, topic))
+    return base
+
+
+def log_winning_recipe_to_vault(
+    state: ProductionState,
+    writer: VaultWriter,
+    *,
+    gate: int,
+    thread_id: str | None = None,
+) -> str:
+    if gate not in (2, 4):
+        raise ValueError("gate must be 2 or 4")
+    title, meta, body = compose_winning_recipe(state, gate=gate, thread_id=thread_id)  # type: ignore[arg-type]
+    return writer.log_winner(title, meta, body)
+
+
+def save_production_tags_for_run(
+    state: ProductionState,
+    *,
+    vault_root: Path | None,
+    thread_id: str | None = None,
+    winner_log: str | None = None,
+) -> dict[str, Any]:
+    tags = build_production_tags(state, thread_id=thread_id, winner_log=winner_log)
+    artifact = Path(state["artifact_dir"]) if state.get("artifact_dir") else None
+    persist_production_tags(tags, vault_root=vault_root, artifact_dir=artifact)
+    return tags
 
 
 def make_production_failure(

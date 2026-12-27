@@ -17,6 +17,7 @@ from uuid import uuid4
 from .common import (
     INDEX,
     MISTAKES,
+    WINNERS,
     WIKI,
     UnverifiedWriteError,
     VaultError,
@@ -88,7 +89,7 @@ class VaultWriter:
         self.root = Path(root).expanduser()
 
     def check(self) -> None:
-        check_access(self.root, (WIKI, MISTAKES), os.W_OK | os.X_OK)
+        check_access(self.root, (WIKI, MISTAKES, WINNERS), os.W_OK | os.X_OK)
 
     def write_note(
         self,
@@ -122,6 +123,10 @@ class VaultWriter:
     def log_failure(self, title: str, meta: Mapping[str, Any], body: str) -> str:
         """Save a failure log in ``mistakes/`` and return its path in the vault."""
         return self._create(MISTAKES, title, render_note(meta, body), reuse=False)
+
+    def log_winner(self, title: str, meta: Mapping[str, Any], body: str) -> str:
+        """Save a winning production recipe in ``winners/`` and return its vault path."""
+        return self._create(WINNERS, title, render_note(meta, body), reuse=False)
 
     def _create(self, folder: str, title: str, text: str, *, reuse: bool) -> str:
         directory = self.root / folder

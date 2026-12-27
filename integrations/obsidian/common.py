@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-WIKI, PLAYBOOKS, MISTAKES, AGENTS = "wiki", "playbooks", "mistakes", "AGENTS.md"
+WIKI, PLAYBOOKS, MISTAKES, WINNERS, AGENTS = "wiki", "playbooks", "mistakes", "winners", "AGENTS.md"
 INDEX = "index.md"
 
 

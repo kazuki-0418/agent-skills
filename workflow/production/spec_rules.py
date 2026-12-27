@@ -73,8 +73,14 @@ def load_spec_text(spec_path: Path | None = None) -> str:
 
 
 def _visual_text(beat: Mapping[str, Any]) -> str:
+    """Visual direction for slideshow checks (includes on-screen text)."""
     parts = [str(beat.get("visual_emotion_reason", "")), str(beat.get("on_screen_text", ""))]
     return " ".join(parts)
+
+
+def _acting_text(beat: Mapping[str, Any]) -> str:
+    """Source copy for I2V acting intent — excludes hook caption text."""
+    return str(beat.get("visual_emotion_reason", ""))
 
 
 def _source_declares_i2v_acting(text: str) -> bool:
@@ -106,18 +112,18 @@ def _missing_affirmative_i2v_direction(draft: Mapping[str, Any], brief: Mapping[
     picture_drama = fmt == "inner_voice_picture_drama" or bool(_PICTURE_DRAMA_HINT.search(constraint))
 
     for index, beat in enumerate(draft.get("beats") or []):
-        blob = _visual_text(beat)
-        if _LIGHTWEIGHT_ONLY.search(blob):
+        visual = _acting_text(beat)
+        if _LIGHTWEIGHT_ONLY.search(visual):
             errors.append(f"beats.{index}.visual_emotion_reason: still-only/lightweight direction without I2V acting")
             continue
-        if not _source_declares_i2v_acting(blob):
+        if not _source_declares_i2v_acting(visual):
             errors.append(
                 f"beats.{index}.visual_emotion_reason: missing explicit character-motion / I2V acting "
                 "(required Buzzy AI acting clip per spec §3)"
             )
 
     if picture_drama and not _source_declares_i2v_acting(constraint):
-        if not any(_source_declares_i2v_acting(_visual_text(b)) for b in draft.get("beats") or []):
+        if not any(_source_declares_i2v_acting(_acting_text(b)) for b in draft.get("beats") or []):
             errors.append(
                 "pre_production_brief.format_constraint: picture-drama framing without explicit I2V acting "
                 "requirements in brief or beats"

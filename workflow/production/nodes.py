@@ -17,7 +17,14 @@ from .qa import MechanicalRenderVerifier, RenderVerifier
 from .cli_support import keyframe_reference_hash, parse_gate_resume
 from .spec_rules import validate_and_build_manifest
 from .state import ProductionState
-from .vault import log_production_failures_to_vault, make_production_failure, production_topic
+from .vault import (
+    load_production_vault_context,
+    log_production_failures_to_vault,
+    log_winning_recipe_to_vault,
+    make_production_failure,
+    production_topic,
+    save_production_tags_for_run,
+)
 
 
 def _hist(state: ProductionState, node: str, detail: str) -> dict[str, Any]:
@@ -40,7 +47,7 @@ def production_vault_load_node(
         if reader:
             reader.check()
             topic = production_topic(state)
-            update["vault_context"] = reader.load_context(topic, [])
+            update["vault_context"] = load_production_vault_context(reader.root, reader, topic)
             detail = f"loaded {len(update['vault_context'])} vault note(s) for {topic!r}"
     except (VaultError, OSError) as exc:
         update["vault_error"] = str(exc)
@@ -53,19 +60,75 @@ def production_obsidian_write_node(
     *,
     writer: VaultWriter | None = None,
 ) -> dict[str, Any]:
-    """Write production failures to mistakes/ (same format as the script pipeline)."""
+    """Write failures to mistakes/, winners/, and production_tags sidecars."""
     node = "production_obsidian_write_node"
     failures = list(state.get("failures") or [])
     details: list[str] = []
+    warnings: list[str] = list(state.get("vault_write_warnings") or [])
     update: dict[str, Any] = {}
-    if failures and writer and not state.get("vault_error"):
+    vault_root = writer.root if writer else None
+    thread_id = state.get("thread_id")
+
+    if failures and writer:
         try:
             update["failure_log"] = log_production_failures_to_vault(state, writer, failures)
             details.append(f"logged {update['failure_log']}")
         except (VaultError, OSError, ValueError) as exc:
-            details.append(f"could not log the failure: {exc}")
+            msg = f"could not log failure: {exc}"
+            warnings.append(msg)
+            details.append(msg)
     elif failures and not writer:
         details.append(f"{len(failures)} failure(s) recorded in state only (no vault)")
+
+    winner_paths: list[str] = list(state.get("winner_logs") or [])
+    primary_winner = state.get("winner_log")
+
+    if writer and state.get("cheap_stage_approved") and not state.get("gate2_winner_log"):
+        try:
+            gate2_path = log_winning_recipe_to_vault(state, writer, gate=2, thread_id=thread_id)
+            update["gate2_winner_log"] = gate2_path
+            winner_paths.append(gate2_path)
+            details.append(f"logged gate2 winner {gate2_path}")
+        except (VaultError, OSError, ValueError) as exc:
+            msg = f"could not log gate2 winner: {exc}"
+            warnings.append(msg)
+            details.append(msg)
+
+    if writer and state.get("outcome") == "PASS" and state.get("publish_go"):
+        try:
+            gate4_path = log_winning_recipe_to_vault(state, writer, gate=4, thread_id=thread_id)
+            update["winner_log"] = gate4_path
+            primary_winner = gate4_path
+            winner_paths.append(gate4_path)
+            details.append(f"logged gate4 winner {gate4_path}")
+        except (VaultError, OSError, ValueError) as exc:
+            msg = f"could not log gate4 winner: {exc}"
+            warnings.append(msg)
+            details.append(msg)
+
+    if winner_paths:
+        update["winner_logs"] = winner_paths
+
+    should_tag = bool(state.get("outcome")) or bool(state.get("production_manifest"))
+    if should_tag:
+        try:
+            tags = save_production_tags_for_run(
+                state,
+                vault_root=vault_root,
+                thread_id=thread_id,
+                winner_log=primary_winner,
+            )
+            update["production_tags"] = tags
+            details.append("saved production_tags sidecar")
+        except (OSError, ValueError) as exc:
+            msg = f"could not save production_tags: {exc}"
+            warnings.append(msg)
+            details.append(msg)
+
+    if warnings:
+        update["vault_write_warnings"] = warnings
+    if state.get("vault_error"):
+        details.append(f"vault load warning was set: {state['vault_error']}")
     return {**update, **_hist(state, node, "; ".join(details) or "nothing to log")}
 
 
