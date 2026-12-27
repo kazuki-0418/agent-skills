@@ -318,7 +318,9 @@ def validate_schema_node(
     """Pure code, no LLM. Checks the draft, its evidence, and the note it would be saved as."""
     node = "validate_schema_node"
     collected = [Finding.model_validate(item) for item in state.get("evidence", [])]
-    issues = domain.check_draft(state.get("draft"), collected)
+    issues = domain.check_draft(
+        state.get("draft"), collected, vault_context=state.get("vault_context", [])
+    )
     errors = [issue.message for issue in issues]
     unsupported = [issue for issue in issues if issue.needs_research]
     if unsupported:

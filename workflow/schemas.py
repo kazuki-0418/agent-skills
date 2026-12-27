@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any, ClassVar
@@ -234,11 +234,20 @@ class DomainSpec:
     critic_criteria: tuple[str, ...]  # added to the generic rubric in SKILL.md
     brief_model: type[BaseModel] | None = None  # when set, pre_production_brief is required before generate
 
-    def check_draft(self, draft: Any, collected: Sequence[Evidence] | None = None) -> list[DraftIssue]:
+    def check_draft(
+        self,
+        draft: Any,
+        collected: Sequence[Evidence] | None = None,
+        *,
+        vault_context: Sequence[Mapping[str, str]] | None = None,
+    ) -> list[DraftIssue]:
         """Return every problem found; empty means valid.
 
         With ``collected``, the draft may cite only that evidence. Otherwise a
         generator could satisfy the schema by inventing a source.
+
+        ``vault_context`` is optional background from the vault (untrusted); domains may
+        use it for deterministic checks such as surface repetition against recent notes.
         """
         try:
             model = self.draft_model.model_validate(draft)
@@ -251,10 +260,15 @@ class DomainSpec:
                 )
                 for error in exc.errors(include_url=False)
             ]
+        issues: list[DraftIssue] = []
+        if vault_context:
+            checker = getattr(self.draft_model, "check_vault_repetition", None)
+            if checker:
+                issues.extend(DraftIssue(message=message) for message in checker(model, vault_context))
         if collected is None:
-            return []
+            return issues
         known = {item.quote_key for item in collected}
-        return [
+        issues.extend(
             DraftIssue(
                 message=f"evidence.{index}: {item.source} with this excerpt was not collected by research or the wiki",
                 needs_research=True,
@@ -262,7 +276,8 @@ class DomainSpec:
             )
             for index, item in enumerate(model.evidence)
             if item.quote_key not in known
-        ]
+        )
+        return issues
 
     def validate_draft(self, draft: Any) -> list[str]:
         """Return concrete errors as ``field.path: message``; empty means valid."""
