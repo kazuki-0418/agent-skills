@@ -19,6 +19,17 @@ FAL_I2V_DEFAULT_DURATION_SEC = 4
 RATE_NANO_BANANA_1K_IMAGE_USD = 0.040
 RATE_KLING_V4_FLASH_720P_PER_SEC_USD = 0.094
 
+# Sound effects (verified fal.ai list pricing)
+FAL_SFX_MODEL = "elevenlabs/sound-effects/v3"
+FAL_SFX_MAX_DURATION_SEC = 30
+RATE_ELEVENLABS_SFX_V3_PER_SEC_USD = 0.002
+
+# Video-to-audio (Mirelo SFX 2.0)
+FAL_V2A_MODEL = "mirelo-ai/sfx2.0/video-to-audio"
+RATE_MIRELO_V2A_PER_SEC_USD = 0.015
+FAL_V2A_NUM_SAMPLES = 1
+FAL_V2A_PRESERVE_SPEECH = False
+
 FAL_QUEUE_BASE = "https://queue.fal.run"
 
 LEGACY_I2V_MODEL_BUZZY = "buzzy-ai-i2v"

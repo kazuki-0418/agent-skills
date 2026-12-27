@@ -70,3 +70,22 @@ class IdempotencyCache:
                 "params": params,
             }
         )
+
+    def audio_cue_key(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        duration_sec: float,
+        loop: bool,
+    ) -> str:
+        """Deterministic idempotency key for room-tone / standard SFX cues."""
+        return normalized_hash(
+            {
+                "operation": "fal_audio_cue",
+                "model": model,
+                "prompt": prompt.strip(),
+                "duration_sec": round(float(duration_sec), 4),
+                "loop": bool(loop),
+            }
+        )

@@ -15,6 +15,7 @@ from .providers.constants import (
     SPEC_VERSION,
     default_media_provider,
 )
+from .editing_specs import EditSpec, RetentionPlan
 from .providers.manifest_compat import coerce_cut_spec
 
 NonBlank = Annotated[str, Field(min_length=1)]
@@ -102,6 +103,8 @@ class ProductionManifest(BaseModel):
         description="Manifest-level default fal character/entity id",
     )
     audio_soundscape: dict[str, Any] | None = None
+    retention_plan: RetentionPlan | None = None
+    edit_spec: EditSpec | None = None
     made_with_ai_required: bool = True
     cuts: list[CutI2VSpec] = Field(min_length=1)
     expected_spoken_lines: list[NonBlank] = Field(min_length=1)

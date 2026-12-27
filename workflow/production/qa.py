@@ -9,7 +9,15 @@ import subprocess
 from pathlib import Path
 from typing import Any, Protocol
 
+from .editing_specs import EditSpec
 from .spec_rules import safe_zone_sample_seconds
+
+TARGET_INTEGRATED_LUFS = -14.0
+LUFS_TOLERANCE = 2.0
+JOIN_SFX_TARGET_SEC = 0.5
+JOIN_SFX_WINDOW_SEC = 0.35
+DEFAULT_MAX_SILENCE_SEC = 1.0
+DEFAULT_SILENCE_THRESHOLD_DB = -50.0
 
 
 class RenderVerifier(Protocol):
@@ -125,6 +133,139 @@ def _audio_peak_db_in_window(mp4_path: Path, *, start_sec: float = 0.45, duratio
 
 def _normalize_line(text: str) -> str:
     return re.sub(r"\s+", "", text)
+
+
+def parse_ffmpeg_silencedetect(
+    stderr: str,
+    *,
+    threshold_db: float = DEFAULT_SILENCE_THRESHOLD_DB,
+) -> list[tuple[float, float, float]]:
+    """Parse ffmpeg silencedetect lines into ``(start_sec, end_sec, duration_sec)`` tuples."""
+    del threshold_db  # threshold is set on the ffmpeg filter; parser is stderr-only.
+    intervals: list[tuple[float, float, float]] = []
+    starts: dict[int, float] = {}
+    for line in stderr.splitlines():
+        start_match = re.search(r"silence_start:\s*(-?\d+(?:\.\d+)?)", line)
+        if start_match:
+            idx = len(starts)
+            starts[idx] = float(start_match.group(1))
+            continue
+        end_match = re.search(
+            r"silence_end:\s*(-?\d+(?:\.\d+)?)\s*\|\s*silence_duration:\s*(-?\d+(?:\.\d+)?)",
+            line,
+        )
+        if end_match and starts:
+            end_sec = float(end_match.group(1))
+            duration = float(end_match.group(2))
+            start_sec = starts.pop(max(starts))
+            intervals.append((start_sec, end_sec, duration))
+    return intervals
+
+
+def check_no_extended_silence(
+    silence_intervals: list[tuple[float, float, float]],
+    *,
+    max_silence_sec: float = DEFAULT_MAX_SILENCE_SEC,
+) -> list[str]:
+    errors: list[str] = []
+    for start, end, duration in silence_intervals:
+        dur = duration if duration > 0 else max(0.0, end - start)
+        if dur >= max_silence_sec:
+            errors.append(
+                f"extended silence {dur:.2f}s at {start:.2f}-{end:.2f}s "
+                f"(max {max_silence_sec}s below {DEFAULT_SILENCE_THRESHOLD_DB} dB)"
+            )
+    return errors
+
+
+def check_source_i2v_audio_muted(edit_spec: EditSpec | dict[str, Any] | None) -> list[str]:
+    if edit_spec is None:
+        return []
+    data = edit_spec.model_dump() if hasattr(edit_spec, "model_dump") else edit_spec
+    errors: list[str] = []
+    for cut in data.get("cuts") or []:
+        if isinstance(cut, dict) and cut.get("mute_source_i2v_audio") is False:
+            idx = cut.get("cut_index")
+            errors.append(f"cut {idx}: Kling source I2V audio must be muted (mute_source_i2v_audio=False)")
+    return errors
+
+
+def _cue_near_join_window(cue: dict[str, Any]) -> bool:
+    start = float(cue.get("start_sec") or cue.get("startSec") or 0)
+    return abs(start - JOIN_SFX_TARGET_SEC) <= JOIN_SFX_WINDOW_SEC
+
+
+def check_required_sfx_present(
+    manifest: dict[str, Any],
+    audio_tracks: list[dict[str, Any]] | None,
+    *,
+    edit_spec: EditSpec | dict[str, Any] | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    tracks = list(audio_tracks or [])
+    cues: list[dict[str, Any]] = []
+    spec_data: dict[str, Any] | None = None
+    if edit_spec is not None:
+        spec_data = edit_spec.model_dump() if hasattr(edit_spec, "model_dump") else edit_spec
+    elif manifest.get("edit_spec"):
+        spec_data = manifest["edit_spec"]
+    if spec_data:
+        cues = [c for c in (spec_data.get("audio_cues") or []) if isinstance(c, dict)]
+
+    # Legacy manifests (no edit_spec) rely on peak metering unless mix metadata is supplied.
+    if spec_data is None and audio_tracks is None:
+        return []
+
+    if manifest.get("require_video_call_join_sfx"):
+        join_aliases = {"video_call_join", "join_sfx", "video-call-join"}
+        found_join = False
+        for tr in tracks:
+            cue_id = str(tr.get("cue_id") or tr.get("cueId") or "").lower()
+            if cue_id in join_aliases or "join" in cue_id:
+                if _cue_near_join_window(tr):
+                    found_join = True
+                    break
+        if not found_join:
+            for cue in cues:
+                cue_id = str(cue.get("cue_id") or "").lower()
+                if cue_id in join_aliases or "join" in cue_id:
+                    if _cue_near_join_window(cue):
+                        found_join = True
+                        break
+        if not found_join:
+            errors.append(
+                f"missing video-call join SFX near {JOIN_SFX_TARGET_SEC}s "
+                "(require_video_call_join_sfx)"
+            )
+
+    rendered_ids = {
+        str(tr.get("cue_id") or tr.get("cueId") or "")
+        for tr in tracks
+        if tr.get("cue_id") or tr.get("cueId")
+    }
+    for cue in cues:
+        cue_id = str(cue.get("cue_id") or "")
+        if cue_id and cue_id not in rendered_ids:
+            errors.append(f"edit_spec audio cue {cue_id!r} missing from rendered audio mix metadata")
+    return errors
+
+
+def check_integrated_lufs(meta: dict[str, Any] | None, *, target_lufs: float = TARGET_INTEGRATED_LUFS) -> list[str]:
+    """Validate measured integrated LUFS when sidecar provides it."""
+    if meta is None:
+        return []
+    measured = meta.get("integrated_lufs")
+    if measured is None:
+        return []
+    try:
+        value = float(measured)
+    except (TypeError, ValueError):
+        return [f"integrated_lufs sidecar is not numeric: {measured!r}"]
+    if abs(value - target_lufs) > LUFS_TOLERANCE:
+        return [
+            f"integrated loudness {value:.1f} LUFS outside target {target_lufs:.1f}±{LUFS_TOLERANCE:.1f} LUFS"
+        ]
+    return []
 
 
 _MIN_TRANSCRIPT_CHARS = 6
@@ -246,13 +387,56 @@ class MechanicalRenderVerifier:
         if manifest.get("made_with_ai_required", True):
             errors.extend(_verify_publish_readiness_meta(meta))
 
+        edit_spec = manifest.get("edit_spec")
+        if edit_spec:
+            errors.extend(check_source_i2v_audio_muted(edit_spec))
+        audio_tracks = meta.get("audio_tracks") if meta and "audio_tracks" in meta else None
+        if edit_spec or audio_tracks is not None:
+            errors.extend(
+                check_required_sfx_present(manifest, audio_tracks, edit_spec=edit_spec)
+            )
+        errors.extend(check_integrated_lufs(meta))
+
+        silence_intervals: list[tuple[float, float, float]] = []
+        if meta and meta.get("silence_intervals"):
+            raw = meta.get("silence_intervals") or []
+            for entry in raw:
+                if isinstance(entry, (list, tuple)) and len(entry) >= 3:
+                    silence_intervals.append((float(entry[0]), float(entry[1]), float(entry[2])))
+        elif not is_fake and shutil.which("ffmpeg") and manifest.get("edit_spec"):
+            try:
+                proc = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-hide_banner",
+                        "-nostats",
+                        "-i",
+                        str(mp4_path),
+                        "-af",
+                        f"silencedetect=noise={DEFAULT_SILENCE_THRESHOLD_DB}dB:d=0.3",
+                        "-f",
+                        "null",
+                        "-",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=90,
+                )
+                silence_intervals = parse_ffmpeg_silencedetect(proc.stderr)
+            except (subprocess.SubprocessError, OSError):
+                pass
+        errors.extend(check_no_extended_silence(silence_intervals))
+
         if manifest.get("require_video_call_join_sfx"):
             peak = None
             if is_fake and meta:
                 peak = meta.get("join_chime_peak_db")
             elif not is_fake:
                 peak = _audio_peak_db_in_window(mp4_path)
-            if peak is None and not is_fake:
+            if peak is None and not is_fake and not any(
+                "missing video-call join SFX" in e for e in errors
+            ):
                 errors.append("0.5s video-call join SFX check failed: no energy measurement")
             elif peak is not None and peak < -40.0:
                 errors.append(f"join chime too quiet at 0.45-1.5s window (peak {peak} dB)")
