@@ -353,42 +353,65 @@ def paid_generation_node(
                 cut_results[job["cut"].cut_index] = job["prefilled"]
 
         pending = [job for job in i2v_jobs if job["prefilled"] is None]
+        i2v_unit_cost = ex.i2v.credit_cost()
+        for job in pending:
+            budget.ensure_can_charge(
+                i2v_unit_cost,
+                label=f"i2v cut {job['cut'].cut_index}",
+            )
 
         def _generate_clip_only(job: dict[str, Any]) -> tuple[int, str, str]:
             cut = job["cut"]
             ref_hash = job["ref_hash"]
-            artifact_path = ex.i2v.generate_clip(
-                cut, artifact_dir=root, reference_hash=ref_hash
-            )
+            try:
+                artifact_path = ex.i2v.generate_clip(
+                    cut, artifact_dir=root, reference_hash=ref_hash
+                )
+            except AmbiguousPaidAPIError:
+                budget.record_retry(f"cut_{cut.cut_index}")
+                raise
             rel = str(artifact_path.relative_to(root))
             return cut.cut_index, job["write_key"], rel
 
-        def _commit_paid_i2v(idx: int, write_key: str, rel: str) -> None:
-            try:
-                _run_paid(
-                    cache_key=write_key,
-                    cost=ex.i2v.credit_cost(),
-                    label=f"i2v cut {idx}",
-                    prefilled=None,
-                    produce=lambda: root / rel,
-                )
-            except AmbiguousPaidAPIError:
-                budget.record_retry(f"cut_{idx}")
-                raise
+        def _finalize_paid_i2v(idx: int, write_key: str, rel: str) -> None:
+            cached = cache.get(write_key)
+            if cached:
+                cut_results[idx] = str(cached)
+                return
+            cache.put_completed(write_key, rel)
+            budget.charge(i2v_unit_cost, label=f"i2v cut {idx}")
             cut_results[idx] = rel
 
         if pending:
             workers = min(i2v_max_workers, max(1, len(pending)))
+            i2v_errors: list[BaseException] = []
+
+            def _process_generated(idx: int, write_key: str, rel: str) -> None:
+                try:
+                    _finalize_paid_i2v(idx, write_key, rel)
+                except AmbiguousPaidAPIError:
+                    budget.record_retry(f"cut_{idx}")
+                    raise
+
             if workers == 1:
                 for job in pending:
-                    idx, write_key, rel = _generate_clip_only(job)
-                    _commit_paid_i2v(idx, write_key, rel)
+                    try:
+                        idx, write_key, rel = _generate_clip_only(job)
+                        _process_generated(idx, write_key, rel)
+                    except BaseException as exc:
+                        i2v_errors.append(exc)
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     futures = {pool.submit(_generate_clip_only, job): job for job in pending}
                     for future in as_completed(futures):
-                        idx, write_key, rel = future.result()
-                        _commit_paid_i2v(idx, write_key, rel)
+                        try:
+                            idx, write_key, rel = future.result()
+                            _process_generated(idx, write_key, rel)
+                        except BaseException as exc:
+                            i2v_errors.append(exc)
+
+            if i2v_errors:
+                raise i2v_errors[0]
 
         for cut in manifest.cuts:
             rel = cut_results[cut.cut_index]

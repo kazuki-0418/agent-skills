@@ -208,6 +208,25 @@ def test_historical_manifest_without_asset_fields_still_loads():
     assert manifest.cuts[0].start_frame_asset_id is None
 
 
+def test_parse_live_fal_pricing_response_cost_total_and_per_request():
+    from workflow.production.providers.fal_adapter import FalQueueAdapter
+
+    parsed = FalQueueAdapter._parse_pricing_response(
+        {
+            "cost_total": 2.46,
+            "cost_subtotal": 2.46,
+            "pricing_mode": "account",
+            "per_request": [
+                {"endpoint_id": FAL_I2V_MODEL, "cost_total": 1.23},
+                {"endpoint_id": FAL_I2V_MODEL, "cost_total": 1.23},
+            ],
+        }
+    )
+    assert parsed.total_cost_usd == pytest.approx(2.46)
+    assert len(parsed.items) == 2
+    assert parsed.items[0].cost_usd == pytest.approx(1.23)
+
+
 def test_estimate_cost_local_and_api_parsing():
     items = build_i2v_pricing_estimate_items(
         endpoint_id=FAL_I2V_MODEL, duration_sec=4, count=2

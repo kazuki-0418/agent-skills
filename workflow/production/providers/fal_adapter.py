@@ -422,32 +422,74 @@ class FalQueueAdapter:
         return parsed
 
     @staticmethod
-    def _parse_pricing_response(parsed: dict[str, Any]) -> FalPricingEstimateResult:
-        total_raw = parsed.get("total_cost_usd", parsed.get("total_cost"))
-        if total_raw is None:
-            total_raw = parsed.get("estimated_total_usd", 0.0)
+    def _coerce_cost_usd(value: Any) -> float | None:
+        if value is None:
+            return None
         try:
-            total = float(total_raw)
+            return float(value)
         except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _parse_pricing_response(parsed: dict[str, Any]) -> FalPricingEstimateResult:
+        total_raw = (
+            parsed.get("total_cost_usd"),
+            parsed.get("total_cost"),
+            parsed.get("estimated_total_usd"),
+            parsed.get("cost_total"),
+            parsed.get("cost_subtotal"),
+        )
+        total: float | None = None
+        for candidate in total_raw:
+            total = FalQueueAdapter._coerce_cost_usd(candidate)
+            if total is not None:
+                break
+        if total is None:
             total = 0.0
-        pricing_mode = str(parsed.get("pricing_mode") or parsed.get("mode") or "api")
-        raw_items = parsed.get("items") or parsed.get("estimates") or parsed.get("breakdown") or []
+
+        pricing_mode = str(
+            parsed.get("pricing_mode")
+            or parsed.get("mode")
+            or ("account_pricing" if parsed.get("account_pricing") else "api")
+        )
+        raw_items = (
+            parsed.get("items")
+            or parsed.get("estimates")
+            or parsed.get("breakdown")
+            or parsed.get("per_request")
+            or []
+        )
         lines: list[FalPricingEstimateLine] = []
         if isinstance(raw_items, list):
             for entry in raw_items:
                 if not isinstance(entry, dict):
                     continue
-                endpoint_id = str(entry.get("endpoint_id") or entry.get("model") or "")
-                cost_raw = entry.get("cost_usd", entry.get("cost", entry.get("estimated_cost_usd", 0.0)))
-                try:
-                    cost = float(cost_raw)
-                except (TypeError, ValueError):
-                    cost = 0.0
+                endpoint_id = str(
+                    entry.get("endpoint_id") or entry.get("model") or entry.get("endpoint") or ""
+                )
+                cost_raw = (
+                    entry.get("cost_usd"),
+                    entry.get("cost"),
+                    entry.get("estimated_cost_usd"),
+                    entry.get("cost_total"),
+                    entry.get("cost_subtotal"),
+                    entry.get("amount"),
+                )
+                cost = 0.0
+                for candidate in cost_raw:
+                    parsed_cost = FalQueueAdapter._coerce_cost_usd(candidate)
+                    if parsed_cost is not None:
+                        cost = parsed_cost
+                        break
                 lines.append(
                     FalPricingEstimateLine(endpoint_id=endpoint_id, cost_usd=cost, raw=dict(entry))
                 )
         if not lines and total > 0:
             lines.append(FalPricingEstimateLine(endpoint_id="", cost_usd=total, raw=dict(parsed)))
+        elif lines and total == 0.0:
+            summed = sum(line.cost_usd for line in lines)
+            if summed > 0:
+                total = summed
         return FalPricingEstimateResult(
             total_cost_usd=total,
             items=tuple(lines),
