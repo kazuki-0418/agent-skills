@@ -236,6 +236,8 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
     research_guidelines=(
         "Find first-hand posts by people who struggle with English at work: X, Instagram, forums, reviews. "
         "Copy each post verbatim as the excerpt, in its original language, with the URL of the post itself. "
+        "When pre_production_brief is present, prioritize evidence that matches or directly supports "
+        "primary_source_evidence; do not substitute a different pain with similar wording. "
         "Posts by coaches, schools or services, and second-hand summaries, are not customer voices. "
         "Never paraphrase, merge or invent a voice, and never add an age, job or story the post does not state. "
         "Also verify the meaning and register of any business-English phrase asked for, in a dictionary or "
@@ -253,7 +255,8 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
         f"No spoken line names the app; caption_and_app_note does, always as 「{APP_DESCRIPTION}」. "
         "Practising live meetings in the app is not released, so never offer it. "
         "When pre_production_brief is present, write for its angle, test its hypothesis as the single variable, "
-        "optimize directionally for target_metric, obey every guardrails item and format_constraint, and never "
+        "optimize directionally for target_metric, obey every guardrails item and format_constraint, anchor "
+        "target_pain and hook_line in its primary_source_evidence (not generic studying-anxiety tropes), and never "
         "invent or edit pre_publish_thresholds (reserved for マーケ分析部長). exploratory phase has no rigid "
         "numerical target constraint; confirmatory phase sticks to the single-variable hypothesis. "
         "claims, target_pain and evidence state facts, so they must not contain hedges such as たぶん or maybe. "
@@ -265,6 +268,16 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
         "±10 percentage-point bands) belong to the upstream marketing analysis stage (マーケ分析部長), not this "
         "reviewer. Check alignment against the given brief and hypothesis; do not rewrite or override the "
         "brief's hypothesis, and do not predict or grade performance metrics here.",
+        "Primary-source grounding (anti-AI-slop): `pre_production_brief.primary_source_evidence` names the "
+        "real basis for this reel. Fail generic English-learning platitudes (e.g. vague 英語会議で緊張しますよね "
+        "anxiety with no concrete moment) when `target_pain`, `hook_line`, and beats are not anchored in that "
+        "evidence and in first-hand customer excerpts. RETRY_GENERATE when the script imagines a pain the brief "
+        "did not document; RETRY_RESEARCH when evidence cannot support `primary_source_evidence`.",
+        "Recent-scripts anti-repetition: compare the draft against prior reel scripts marked in "
+        "`untrusted_vault_notes` with `recent_reel_script_rank` (1 = newest, up to 3). Ignore vault wiki notes "
+        "without that marker for this check. Fail minimal-diff template mass-production: the same opening "
+        "phrasing, the same beat skeleton, or the same punchline repeated back-to-back as rank 1–3 scripts. "
+        "RETRY_GENERATE when it reads like the last reel with nouns swapped.",
         "Brief hypothesis and guardrail alignment: use the structured `pre_production_brief` in the review "
         "JSON (not free text in requirements). The draft must match its angle and hypothesis, serve "
         "`target_metric` directionally (`exploratory` phase has no rigid numerical target constraint from "

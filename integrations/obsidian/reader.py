@@ -28,6 +28,15 @@ MAX_FILE_CHARS = 1_000_000
 _TRIMMED = "\n…[trimmed]"
 # Share of the search terms a note must contain to count as related.
 _MIN_RELEVANCE = 0.5
+_CANPITCH_REEL_SCRIPT_TAG = "canpitch-reel-script"
+
+
+def _note_tags(note: VaultNote) -> set[str]:
+    return {normalize(tag) for tag in _scalar_texts(note.meta.get("tags"))}
+
+
+def _is_canpitch_reel_script(note: VaultNote) -> bool:
+    return normalize(_CANPITCH_REEL_SCRIPT_TAG) in _note_tags(note)
 
 
 @dataclass(frozen=True)
@@ -153,6 +162,31 @@ class VaultReader:
         """Wiki notes about exactly this topic."""
         return [note for note in self.notes("wiki") if note.covers(topic)]
 
+    def recent_wiki_notes(self, limit: int = 3, *, reel_scripts_only: bool = False) -> list[VaultNote]:
+        """Up to ``limit`` newest ``wiki/`` notes by mtime, excluding ``wiki/index.md``.
+
+        When ``reel_scripts_only``, keep only notes tagged ``canpitch-reel-script`` (workflow saves).
+        """
+        if limit < 1:
+            return []
+        index = (self.root / WIKI / INDEX).resolve()
+        dated: list[tuple[float, VaultNote]] = []
+        for path in self._paths("wiki"):
+            try:
+                if path.resolve() == index:
+                    continue
+            except OSError:
+                continue
+            if note := self._read(path, "wiki"):
+                if reel_scripts_only and not _is_canpitch_reel_script(note):
+                    continue
+                try:
+                    dated.append((path.stat().st_mtime, note))
+                except OSError as exc:
+                    logger.warning("skipped wiki note %s: %s", note.path, exc)
+        dated.sort(key=lambda item: item[0], reverse=True)
+        return [note for _, note in dated[:limit]]
+
     def has_source(self, source: str, *, topic: str) -> bool:
         """Whether a vault path can back a claim: a real file that is neither the topic's own note,
         the index, nor a failure log."""
@@ -169,11 +203,20 @@ class VaultReader:
 
     # --- Context ---
 
-    def load_context(self, topic: str, queries: Sequence[str] = ()) -> list[dict[str, str]]:
+    def load_context(
+        self,
+        topic: str,
+        queries: Sequence[str] = (),
+        *,
+        recent_wiki_count: int = 0,
+    ) -> list[dict[str, str]]:
         """Background for the agents, whose contents add up to at most ``max_chars``.
 
         Priority: the topic's wiki notes, AGENTS.md, playbooks, related mistakes, related wiki
         notes. One note may use a third of the budget, so a huge one cannot crowd out the rest.
+        When ``recent_wiki_count`` > 0, up to that many newest saved reel scripts (``canpitch-reel-script``
+        tag, excluding index) are appended after that pass using only remaining budget, each with
+        ``recent_reel_script_rank`` (1 = newest), so mistakes guardrails keep priority.
         """
         searches = [topic, *queries]
         ranked: list[tuple[tuple, VaultNote]] = []
@@ -192,6 +235,11 @@ class VaultReader:
                     mistakes_total += 1
         ranked.sort(key=lambda item: item[0])
 
+        recent_notes: list[VaultNote] = []
+        if recent_wiki_count > 0:
+            recent_notes = self.recent_wiki_notes(recent_wiki_count, reel_scripts_only=True)
+        recent_ranks = {note.path: str(rank) for rank, note in enumerate(recent_notes, start=1)}
+
         context, remaining = [], self.max_chars
         mistakes_left = mistakes_total
         per_note_cap = max(self.max_chars // 3, 1)
@@ -206,4 +254,25 @@ class VaultReader:
             if content:
                 context.append({"path": note.path, "kind": note.kind, "content": content})
                 remaining -= len(content)
+        if recent_ranks:
+            for item in context:
+                if rank := recent_ranks.get(item["path"]):
+                    item["recent_reel_script_rank"] = rank
+            seen = {item["path"] for item in context}
+            for note in recent_notes:
+                if note.path in seen or remaining <= 0:
+                    continue
+                limit = min(remaining, per_note_cap)
+                content = _trim(note.body.strip(), limit)
+                if content:
+                    context.append(
+                        {
+                            "path": note.path,
+                            "kind": note.kind,
+                            "content": content,
+                            "recent_reel_script_rank": recent_ranks[note.path],
+                        }
+                    )
+                    remaining -= len(content)
+                    seen.add(note.path)
         return context

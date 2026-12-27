@@ -30,6 +30,9 @@ CANPITCH_BRIEF = {
     "target_metric": "sends_per_reach",
     "guardrails": ["クリックベイト禁止", "spoken_line でアプリ名を読まない"],
     "format_constraint": "inner_voice_picture_drama の軽量ビジュアルのみ。重い演出は使わない。",
+    "primary_source_evidence": (
+        "SNS投稿で「英語会議で急に振られて頭が真っ白、あとから案が浮かぶ」と当事者が述べた事例。"
+    ),
     "pre_publish_thresholds": None,
 }
 EVIDENCE = {
