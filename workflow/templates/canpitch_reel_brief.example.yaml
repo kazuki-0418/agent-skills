@@ -1,0 +1,14 @@
+# Canonical pre-production brief (お題ファイル) for canpitch_reel.
+# Load with: python -m workflow "…" --domain canpitch_reel --brief workflow/templates/canpitch_reel_brief.example.yaml
+
+phase: confirmatory  # exploratory | confirmatory
+angle: "英語会議で急に振られて頭が真っ白になるビジネスパーソン向け。恥と焦りが同時に来る瞬間を軸にする。"
+hypothesis: "冒頭の内面ボイス（フックの当事者声）をそのまま出すと、冒頭3秒の継続と sends_per_reach が改善する。"
+target_metric: sends_per_reach
+guardrails:
+  - "クリックベイトや誇張フックは禁止（事実ベースの当事者声のみ）"
+  - "spoken_line でアプリ名を読まない"
+  - "会議のライブ練習がアプリでできると示唆しない"
+format_constraint: "inner_voice_picture_drama の軽量な文字・手元ビジュアル。アニメーションや重い演出は使わない。"
+# Optional: マーケ分析部長が公開前に埋める。generator / critic は値を作らない。
+pre_publish_thresholds: null

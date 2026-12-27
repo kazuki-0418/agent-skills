@@ -53,7 +53,26 @@ class Critic(Protocol):
         draft: Any,
         domain_criteria: Sequence[str],
         vault_notes: Sequence[Mapping[str, str]],
+        pre_production_brief: Mapping[str, Any] | None = None,
     ) -> CriticReview: ...
+
+
+def _brief_gate(state: WorkflowState, domain: DomainSpec, node: str) -> dict[str, Any] | None:
+    """Block generate when a domain requires a valid structured brief."""
+    if domain.brief_model is None:
+        return None
+    raw = state.get("pre_production_brief")
+    if raw is None:
+        return _escalate(
+            state,
+            node,
+            f"{domain.name} requires pre_production_brief before generation",
+        )
+    try:
+        domain.brief_model.model_validate(raw)
+    except ValidationError as exc:
+        return _escalate(state, node, f"invalid pre_production_brief: {_describe(exc)}")
+    return None
 
 
 def _go(state: WorkflowState, node: str, target: Route, detail: str, **update: Any) -> dict[str, Any]:
@@ -275,6 +294,8 @@ def generate_node(
     generator: Generator | None = None,
     domain: DomainSpec = TECHNICAL_ARTICLE,
 ) -> dict[str, Any]:
+    if blocked := _brief_gate(state, domain, "generate_node"):
+        return blocked
     draft = (generator or ClaudeCodeGenerator())(state, domain)
     return _go(
         state, "generate_node", "validate_schema_node", "draft generated", draft=draft, schema_valid=False
@@ -355,6 +376,7 @@ def critic_review_node(
             "draft": state.get("draft"),
             "domain_criteria": domain.critic_criteria,
             "vault_notes": state.get("vault_context", []),
+            "pre_production_brief": state.get("pre_production_brief"),
         },
     )
     update = {"critic_review": review.model_dump()}

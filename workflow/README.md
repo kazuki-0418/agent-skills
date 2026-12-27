@@ -4,6 +4,7 @@ Obsidian 読み込み → 不足分の調査 → 生成 → 検証 → 批評 �
 
 ```
 START → obsidian_load_node ─ 不足あり → research_node → generate_node → validate_schema_node → critic_review_node → obsidian_write_node → END
+              （generate で brief 不足など → obsidian_write_node へ直行することあり）
               │                                             ↑                                                             ↑
               ├──── 根拠が揃っている（調査なし） ───────────┘                                                             │
               └──── vault が使えない ─────────────────────────────────────────────────────────────────────────────────────┘
@@ -191,13 +192,19 @@ mkdir -p vault
 
 ```bash
 .venv/bin/python -m workflow "英語会議で急に振られて固まる人向けのリール台本" --domain canpitch_reel \
+  --brief workflow/templates/canpitch_reel_brief.example.yaml \
   -q "英語会議で急に振られて困った当事者の一次発言" -q "考える時間を作るビジネス英語の言い回し" \
   --topic "canpitch 急に振られる" --vault vault
 ```
 
+**お題ファイル（structured pre-production brief）** は `canpitch_reel` で必須。`--brief` で YAML / JSON、または YAML frontmatter 付き markdown を渡す。スキーマは `CanpitchReelPreProductionBrief`（`phase`, `angle`, `hypothesis`, `target_metric`, `guardrails`, `format_constraint`, 任意の `pre_publish_thresholds`）。`target_metric` は `sends_per_reach`, `avg_watch_time`, `likes_per_reach`, `skip_rate_3s`, `saves` のいずれか。テンプレ例は `workflow/templates/canpitch_reel_brief.example.yaml`。
+
+フロー: CLI が brief を検証して `state.pre_production_brief` に載せる → `generate_node` 直前にも検証（欠落・不正なら人の確認へ）→ generator と critic の JSON に同じ object を渡す → critic のドメイン基準で angle / hypothesis / metric / guardrails / format を判定。`pre_publish_thresholds` はマーケ分析部長用の予約欄で、generator と critic は値を作らない。
+
 - コードで落とす表現は、「AI面接練習アプリ」「日本語なら言えるんだけどな」、`closing_line` の「〜しておく」「〜しておこう」とアプリ名、会議の練習がもう使えるという書き方。どれも生成し直しになる。根拠の不足は調査し直しになる。
 - 推測表現は、`target_pain`、`claims`、`evidence` の `claim` では日本語と英語の推測語を調べ、`title`、`business_english_payoff`、`closing_line`、`caption_and_app_note` では日本語の推測語だけを調べる（フックを引用した部分は除く。空白、句読点、全角半角の違いは引用とみなす）。前の 3 つの推測は調査し直し、後の 4 つの欄だけの推測は生成し直しになる。`hook_line` は根拠の抜粋（`excerpt_or_fact`）からの切り出しであることを確かめる。台詞と画面の文字の推測はコードでは止めないので、原文どおりのフックにある「たぶん」や、セリフの "I think" は通る。
 - 既定の researcher は Web だけを調べ、vault のファイルは開かない。集めてある一次発言を根拠に使うには、同じ `topic` の `wiki/` ノートの frontmatter に `evidence` として書く。`source` は投稿の URL か、vault にある `wiki/voc-bank.md` のようなパス。
+- critic のドメイン基準（`critic_criteria`）では、構造化された `pre_production_brief` に対して整合・シェアされやすさ（sends per reach の観点）・冒頭 3 秒と軽量フォーマットを見る。市場分析や ±10pt 級の勝敗閾値は上流のマーケ分析部長の役割で、reviewer では仮説の上書きや数値予測はしない。
 
 ## ドメインを差し替える
 

@@ -232,6 +232,7 @@ class DomainSpec:
     research_guidelines: str
     generation_guidelines: str
     critic_criteria: tuple[str, ...]  # added to the generic rubric in SKILL.md
+    brief_model: type[BaseModel] | None = None  # when set, pre_production_brief is required before generate
 
     def check_draft(self, draft: Any, collected: Sequence[Evidence] | None = None) -> list[DraftIssue]:
         """Return every problem found; empty means valid.
@@ -338,6 +339,10 @@ TECHNICAL_ARTICLE = DomainSpec(
 
 # Imported down here because a domain module builds on the classes above.
 from .domains.canpitch_reel import CANPITCH_REEL_SCRIPT, CanpitchReelScriptDraft, ReelBeat  # noqa: E402, F401
+from .domains.canpitch_reel_brief import (  # noqa: E402, F401
+    CanpitchReelPreProductionBrief,
+    load_brief_file,
+)
 
 # The names that ``python -m workflow --domain`` accepts.
 DOMAINS: dict[str, DomainSpec] = {

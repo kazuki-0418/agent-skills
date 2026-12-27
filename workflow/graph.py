@@ -77,7 +77,11 @@ def build_graph(
         ["research_node", "generate_node", "obsidian_write_node"],
     )
     graph.add_edge("research_node", "generate_node")
-    graph.add_edge("generate_node", "validate_schema_node")
+    graph.add_conditional_edges(
+        "generate_node",
+        lambda state: state["next_node"],
+        ["validate_schema_node", "obsidian_write_node"],
+    )
     graph.add_conditional_edges(
         "validate_schema_node",
         route,

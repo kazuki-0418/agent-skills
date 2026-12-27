@@ -56,6 +56,7 @@ class ClaudeCodeResearcher:
                     "gaps": state["research_gaps"],
                     "known_evidence": state.get("evidence", []),
                     "previous_research": state.get("research_context", ""),
+                    "pre_production_brief": state.get("pre_production_brief"),
                     "feedback": _feedback(state),
                 }
             ),
@@ -103,6 +104,7 @@ class ClaudeCodeGenerator:
                     "evidence": evidence,
                     "unanswered_gaps": state.get("research_gaps", []),
                     "previous_draft": state.get("draft"),
+                    "pre_production_brief": state.get("pre_production_brief"),
                     "feedback": _feedback(state),
                 }
             ),
