@@ -210,8 +210,15 @@ def test_critic_sees_only_review_material():
     args, kwargs = fakes["critic"].calls[0]
     assert args == ()
     assert set(kwargs) == {
-        "requirements", "research_context", "evidence", "draft", "domain_criteria", "vault_notes",
+        "requirements",
+        "research_context",
+        "evidence",
+        "draft",
+        "domain_criteria",
+        "vault_notes",
+        "pre_production_brief",
     }  # fmt: skip
+    assert kwargs["pre_production_brief"] is None
 
 
 def test_task_is_the_question_when_there_are_no_requirements():

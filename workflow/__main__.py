@@ -7,7 +7,10 @@ import json
 import os
 import sys
 
+from pathlib import Path
+
 from . import DOMAINS, build_graph, get_domain, initial_state
+from .domains.canpitch_reel_brief import load_brief_file
 from ._critic import CriticError
 from .nodes import ResearchError
 from .state import DEFAULT_MAX_RETRIES
@@ -33,19 +36,34 @@ def main(argv: list[str] | None = None) -> int:
         help="existing Obsidian vault directory (default: $LLM_WIKI_VAULT or ./vault)",
     )
     parser.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES)
+    parser.add_argument(
+        "--brief",
+        metavar="PATH",
+        help="structured pre-production brief (YAML/JSON or markdown with YAML frontmatter)",
+    )
     args = parser.parse_args(argv)
+    domain = get_domain(args.domain)
+    brief: dict | None = None
+    if args.brief:
+        if domain.brief_model is None:
+            parser.error(f"--brief is not used for domain {args.domain!r}")
+        try:
+            brief = load_brief_file(Path(args.brief))
+        except (OSError, ValueError) as exc:
+            parser.error(f"could not load brief: {exc}")
+    elif domain.brief_model is not None:
+        parser.error(f"--brief is required for domain {args.domain!r}")
     try:
         state = initial_state(
             args.task,
             args.requirement,
             topic=args.topic,
             research_questions=args.question,
+            pre_production_brief=brief,
             max_retries=args.max_retries,
         )
     except ValueError as exc:
         parser.error(str(exc))
-
-    domain = get_domain(args.domain)
     try:
         for update in build_graph(vault=args.vault, domain=domain).stream(state, stream_mode="updates"):
             for node, change in update.items():

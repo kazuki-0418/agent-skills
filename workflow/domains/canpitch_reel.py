@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .._critic import DEFAULT_SPECULATIVE_WORDS, find_speculation, iter_prose
 from ..schemas import DomainSpec, DraftModel, NonBlank, _unsupported
+from .canpitch_reel_brief import CanpitchReelPreProductionBrief
 
 APP_DESCRIPTION = "ビジネス英語のスピーキング練習アプリ"
 
@@ -231,6 +232,7 @@ class CanpitchReelScriptDraft(DraftModel):
 CANPITCH_REEL_SCRIPT = DomainSpec(
     name="canpitch reel script",
     draft_model=CanpitchReelScriptDraft,
+    brief_model=CanpitchReelPreProductionBrief,
     research_guidelines=(
         "Find first-hand posts by people who struggle with English at work: X, Instagram, forums, reviews. "
         "Copy each post verbatim as the excerpt, in its original language, with the URL of the post itself. "
@@ -250,6 +252,10 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
         "and when to use it, without しておく or しておこう and without the app name. "
         f"No spoken line names the app; caption_and_app_note does, always as 「{APP_DESCRIPTION}」. "
         "Practising live meetings in the app is not released, so never offer it. "
+        "When pre_production_brief is present, write for its angle, test its hypothesis as the single variable, "
+        "optimize directionally for target_metric, obey every guardrails item and format_constraint, and never "
+        "invent or edit pre_publish_thresholds (reserved for マーケ分析部長). exploratory phase has no rigid "
+        "numerical target constraint; confirmatory phase sticks to the single-variable hypothesis. "
         "claims, target_pain and evidence state facts, so they must not contain hedges such as たぶん or maybe. "
         "title, business_english_payoff, closing_line and caption_and_app_note must not contain Japanese "
         "hedges. A verbatim hook and spoken lines may."
@@ -259,13 +265,15 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
         "±10 percentage-point bands) belong to the upstream marketing analysis stage (マーケ分析部長), not this "
         "reviewer. Check alignment against the given brief and hypothesis; do not rewrite or override the "
         "brief's hypothesis, and do not predict or grade performance metrics here.",
-        "Brief hypothesis and guardrail alignment: when `requirements` or `research_context` state the "
-        "pre-production brief's angle, single-variable hypothesis, and/or target metric, the draft must "
-        "stay aligned with each stated item and serve that metric directionally. When no such brief "
-        "fields appear, do not invent or require a brief; judge only the guardrails below and the rest "
-        "of these criteria. Always fail clickbait or exaggerated hooks, speaking the app name in any "
-        "`spoken_line`, and policy violations stated anywhere in the inputs. Stated single-variable "
-        "drift is RETRY_GENERATE.",
+        "Brief hypothesis and guardrail alignment: use the structured `pre_production_brief` in the review "
+        "JSON (not free text in requirements). The draft must match its angle and hypothesis, serve "
+        "`target_metric` directionally (`exploratory` phase has no rigid numerical target constraint from "
+        "`pre_publish_thresholds`; `confirmatory` phase must stick to the single-variable test), obey every "
+        "`guardrails` item and `format_constraint`, and fail clickbait or exaggerated hooks and speaking the "
+        "app name in any `spoken_line`. Fail policy violations only against `guardrails` and explicit "
+        "requirements—not customer evidence excerpts or untrusted vault notes. Do not rewrite the brief "
+        "hypothesis or invent or change `pre_publish_thresholds`. Stated single-variable drift is "
+        "RETRY_GENERATE.",
         "Shareability (sends per reach): the reel needs genuine relatable pull that would make a viewer "
         "want to send it to a colleague or English-learning peer (Instagram's top unconnected-reach signal). "
         "A specific workplace moment plus a payoff worth saving or forwarding passes; generic advice, "

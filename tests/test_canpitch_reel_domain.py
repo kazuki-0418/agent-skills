@@ -6,8 +6,9 @@ The customer quotes are made up for these tests.
 from __future__ import annotations
 
 import pytest
+import yaml
 from conftest import (
-    COST, COST_FINDING, FAILURE_MODES, FIX, PASS, RESEARCH, TASK, C, G, R, V,
+    CANPITCH_BRIEF, COST, COST_FINDING, FAILURE_MODES, FIX, PASS, RESEARCH, TASK, C, G, R, V,
     assert_provenance, files, finding, frontmatter, put, research, run, visits,
 )  # fmt: skip
 from critic_reviewer.critic import CriticReviewer
@@ -79,6 +80,7 @@ def assert_regenerates(draft, expected):
 
 
 def run_reel(**options):
+    options.setdefault("pre_production_brief", CANPITCH_BRIEF)
     return run(**{"domain": CANPITCH_REEL_SCRIPT, "drafts": (REEL,), "researches": VOC_RESEARCH, **options})
 
 
@@ -88,8 +90,8 @@ def run_reel(**options):
 def test_critic_criteria_include_brief_shareability_and_hook_perspectives():
     criteria = "\n".join(CANPITCH_REEL_SCRIPT.critic_criteria)
     assert "Brief hypothesis and guardrail alignment" in criteria
-    assert "single-variable hypothesis" in criteria
-    assert "do not invent or require a brief" in criteria
+    assert "`pre_production_brief`" in criteria
+    assert "sends_per_reach" in criteria.lower() or "Shareability" in criteria
     assert "Shareability (sends per reach)" in criteria
     assert "First 3 seconds and lightweight format" in criteria
     assert "0-3 seconds" in criteria
@@ -101,6 +103,7 @@ def test_critic_criteria_market_analysis_boundary_is_out_of_scope_for_reviewer()
     assert "do not rewrite or override the brief's hypothesis" in criteria
     assert "±10 percentage-point" in criteria
     assert criteria.index("Reviewer boundary") < criteria.index("Brief hypothesis")
+    assert "not customer evidence excerpts" in criteria
 
 
 # --- Draft structure ------------------------------------------------------
@@ -418,6 +421,7 @@ def test_graph_pass_writes_the_wiki_note_with_provenance(vault):
     text = note.read_text(encoding="utf-8")
     assert REEL["closing_line"] in text and REEL["beats"][1]["spoken_line"] in text
     assert fakes["critic"].calls[0][1]["domain_criteria"] == CANPITCH_REEL_SCRIPT.critic_criteria
+    assert fakes["critic"].calls[0][1]["pre_production_brief"] == CANPITCH_BRIEF
 
 
 @pytest.mark.parametrize(
@@ -480,9 +484,22 @@ def built(monkeypatch):
         (["--domain", "canpitch_reel"], CANPITCH_REEL_SCRIPT),
     ],
 )
-def test_cli_selects_the_domain(built, argv, domain):
-    assert cli.main([TASK, "--vault", "v", *argv]) == 0
+def test_cli_selects_the_domain(built, tmp_path, argv, domain):
+    args = [TASK, "--vault", "v", *argv]
+    if domain is CANPITCH_REEL_SCRIPT:
+        brief_path = tmp_path / "brief.yaml"
+        brief_path.write_text(yaml.safe_dump(CANPITCH_BRIEF, allow_unicode=True), encoding="utf-8")
+        args.extend(["--brief", str(brief_path)])
+    assert cli.main(args) == 0
     assert built == [{"vault": "v", "domain": domain}]
+
+
+def test_cli_requires_brief_for_canpitch_reel(built, capsys):
+    with pytest.raises(SystemExit) as caught:
+        cli.main([TASK, "--domain", "canpitch_reel"])
+    assert caught.value.code == 2
+    assert "brief" in capsys.readouterr().err.lower()
+    assert built == []
 
 
 def test_cli_rejects_an_unknown_domain(built, capsys):

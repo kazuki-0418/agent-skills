@@ -256,6 +256,7 @@ def build_review_prompt(
     draft: Any,
     domain_criteria: Sequence[str] = (),
     vault_notes: Sequence[Mapping[str, str]] = (),
+    pre_production_brief: Mapping[str, Any] | None = None,
 ) -> str:
     """Serialise the review material as JSON, so neither a draft nor a note can forge section boundaries.
 
@@ -269,6 +270,7 @@ def build_review_prompt(
             "draft": draft,
             "domain_criteria": list(domain_criteria),
             "untrusted_vault_notes": wrap_untrusted(vault_notes),
+            "pre_production_brief": pre_production_brief,
         },
         ensure_ascii=False,
         indent=2,
@@ -471,6 +473,7 @@ class CriticReviewer:
         draft: Any,
         domain_criteria: Sequence[str] = (),
         vault_notes: Sequence[Mapping[str, str]] = (),
+        pre_production_brief: Mapping[str, Any] | None = None,
     ) -> CriticReview:
         raw = self.backend.review(
             instructions=load_rubric(),
@@ -481,6 +484,7 @@ class CriticReviewer:
                 draft=draft,
                 domain_criteria=domain_criteria,
                 vault_notes=vault_notes,
+                pre_production_brief=pre_production_brief,
             ),
         )
         review = parse_review(raw)

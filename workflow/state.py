@@ -52,6 +52,7 @@ class WorkflowState(TypedDict, total=False):
     # Input
     task: str
     requirements: list[str]
+    pre_production_brief: dict[str, Any] | None  # structured お題ファイル when the domain defines brief_model
     max_retries: int  # how many send-backs are allowed after the first attempt
 
     run_id: str  # recorded as source_run_id in the wiki note; the same for the whole run
@@ -98,6 +99,7 @@ def initial_state(
     *,
     topic: str | None = None,
     research_questions: Sequence[str] | None = None,
+    pre_production_brief: dict[str, Any] | None = None,
     max_retries: int = DEFAULT_MAX_RETRIES,
     run_id: str | None = None,
 ) -> WorkflowState:
@@ -120,6 +122,7 @@ def initial_state(
     return WorkflowState(
         task=task,
         requirements=list(requirements),
+        pre_production_brief=pre_production_brief,
         max_retries=max_retries,
         run_id=ensure_run_id(run_id),
         topic=(topic or "").strip() or task.strip(),

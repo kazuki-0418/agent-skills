@@ -22,6 +22,16 @@ R, G, V, C = "research_node", "generate_node", "validate_schema_node", "critic_r
 
 TASK = "Explain bounded retries"
 FAILURE_MODES = "Cover failure modes"
+
+CANPITCH_BRIEF = {
+    "phase": "confirmatory",
+    "angle": "英語会議で急に振られて頭が真っ白になるビジネスパーソン向け。恥と焦りが同時に来る瞬間を軸にする。",
+    "hypothesis": "冒頭の内面ボイスをそのまま出すと sends_per_reach が改善する。",
+    "target_metric": "sends_per_reach",
+    "guardrails": ["クリックベイト禁止", "spoken_line でアプリ名を読まない"],
+    "format_constraint": "inner_voice_picture_drama の軽量ビジュアルのみ。重い演出は使わない。",
+    "pre_publish_thresholds": None,
+}
 EVIDENCE = {
     "claim": "LangGraph stops a run that exceeds its recursion limit",
     "source": "https://example.com/langgraph",
@@ -129,6 +139,7 @@ def run(
     reviews=(PASS,),
     researches=FULL_RESEARCH,
     requirements=(FAILURE_MODES,),
+    pre_production_brief=None,
     max_retries=3,
     vault=None,
     **options,
@@ -139,7 +150,7 @@ def run(
         "critic": Script(*reviews),
         **options,
     }
-    state = initial_state(TASK, requirements, max_retries=max_retries)
+    state = initial_state(TASK, requirements, max_retries=max_retries, pre_production_brief=pre_production_brief)
     return build_graph(**fakes, vault=vault).invoke(state), fakes
 
 
