@@ -28,7 +28,7 @@ SKIP_WINNER_MAX = 0.605
 SKIP_LOW_HOOK_MIN = 0.70
 HOLD_RATIO_WEAK = 0.40
 
-from .providers.constants import FAL_I2V_MODEL, default_media_provider
+from .providers.constants import default_media_provider
 from .providers.manifest_compat import coerce_production_manifest
 _DEFAULT_VOICE_SPEED = 1.0
 
