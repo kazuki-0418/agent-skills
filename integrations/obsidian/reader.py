@@ -180,7 +180,7 @@ class VaultReader:
         for kind in ("wiki", "agents", "playbooks", "mistakes"):
             for note in self.notes(kind):
                 score = _relevance(note, searches)
-                if kind in ("wiki", "mistakes") and score < _MIN_RELEVANCE:
+                if kind == "wiki" and score < _MIN_RELEVANCE:
                     continue
                 own = kind == "wiki" and note.covers(topic)
                 priority = 0 if own else {"agents": 1, "playbooks": 2, "mistakes": 3, "wiki": 4}[kind]

@@ -33,6 +33,28 @@ def test_brief_schema_rejects_invalid_payloads(payload):
         CanpitchReelPreProductionBrief.model_validate(payload)
 
 
+@pytest.mark.parametrize("field", ("angle", "hypothesis", "format_constraint"))
+@pytest.mark.parametrize("value", ("ab", "   xy   ", "123456789"))
+def test_brief_rejects_short_prose_fields(field, value):
+    payload = {**CANPITCH_BRIEF, field: value}
+    with pytest.raises(ValueError):
+        CanpitchReelPreProductionBrief.model_validate(payload)
+
+
+@pytest.mark.parametrize("field", ("angle", "hypothesis", "format_constraint"))
+def test_brief_accepts_ten_character_prose_fields(field):
+    payload = {**CANPITCH_BRIEF, field: "a" * 10}
+    CanpitchReelPreProductionBrief.model_validate(payload)
+
+
+def test_generate_node_escalates_when_brief_angle_too_short():
+    short_brief = {**CANPITCH_BRIEF, "angle": "ab"}
+    state = initial_state(TASK, pre_production_brief=short_brief, max_retries=0)
+    update = generate_node(state, generator=lambda *_: {}, domain=CANPITCH_REEL_SCRIPT)
+    assert update["needs_human_review"] is True
+    assert "invalid pre_production_brief" in update["human_review_reason"]
+
+
 def test_load_brief_from_yaml_example(tmp_path):
     example = tmp_path / "brief.yaml"
     example.write_text(

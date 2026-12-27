@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -12,6 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from integrations.obsidian.common import split_frontmatter
 
 from ..schemas import NonBlank
+
+# NonBlank carries min_length=1; a separate Annotated type so min_length=10 is not overridden.
+BriefText = Annotated[str, Field(min_length=10)]
 
 Phase = Literal["exploratory", "confirmatory"]
 TargetMetric = Literal["sends_per_reach", "avg_watch_time", "likes_per_reach", "skip_rate_3s", "saves"]
@@ -32,14 +35,8 @@ class CanpitchReelPreProductionBrief(BaseModel):
             "confirmatory: single-variable comparison from reel #2 onward"
         )
     )
-    angle: NonBlank = Field(
-        min_length=10,
-        description="Target persona and concrete pain point (angle-first)",
-    )
-    hypothesis: NonBlank = Field(
-        min_length=10,
-        description="The single variable changed and why it should work",
-    )
+    angle: BriefText = Field(description="Target persona and concrete pain point (angle-first)")
+    hypothesis: BriefText = Field(description="The single variable changed and why it should work")
     target_metric: TargetMetric = Field(
         description="Primary Instagram signal this reel is meant to move directionally",
     )
@@ -47,8 +44,7 @@ class CanpitchReelPreProductionBrief(BaseModel):
         min_length=1,
         description="Quality and brand lower bounds (anti-clickbait, policy, tone)",
     )
-    format_constraint: NonBlank = Field(
-        min_length=10,
+    format_constraint: BriefText = Field(
         description="Lightweight format rule (e.g. simple text-thought visual skit; no heavy production)",
     )
     pre_publish_thresholds: dict[str, Any] | None = Field(
