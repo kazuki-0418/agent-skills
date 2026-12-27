@@ -95,6 +95,7 @@ class ProductionState(TypedDict, total=False):
 
     # Budget / retries
     max_credits: float
+    max_run_budget_usd: float
     per_cut_retry_limit: int
     paid_retry_counts: dict[str, int]
 
@@ -112,6 +113,7 @@ def initial_production_state(
     spec_path: str | None = None,
     spec_profile: Literal["w53_plus", "legacy"] = "w53_plus",
     max_credits: float = 500.0,
+    max_run_budget_usd: float = 5.0,
     per_cut_retry_limit: int = 3,
     run_id: str | None = None,
     thread_id: str | None = None,
@@ -154,6 +156,7 @@ def initial_production_state(
         qa_errors=[],
         qa_passed=False,
         max_credits=max_credits,
+        max_run_budget_usd=max_run_budget_usd,
         per_cut_retry_limit=per_cut_retry_limit,
         paid_retry_counts={},
         next_node="production_spec_gate_node",

@@ -9,6 +9,10 @@ class BudgetExceededError(RuntimeError):
     pass
 
 
+class FalBudgetExceededError(BudgetExceededError):
+    """Gate 3 pre-flight: estimated uncached fal spend exceeds ``max_run_budget_usd``."""
+
+
 class AmbiguousPaidAPIError(RuntimeError):
     """Do not auto-retry; caller must not double-bill."""
 

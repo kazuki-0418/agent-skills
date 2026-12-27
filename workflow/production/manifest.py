@@ -36,6 +36,10 @@ class CutI2VSpec(BaseModel):
     motion_notes: NonBlank = Field(
         description="Emotion-driven acting: eyes, head, shoulders; lip-sync must not override expression"
     )
+    start_frame_asset_id: str | None = Field(
+        default=None,
+        description="Optional fal Asset id for this cut's start still (registry lookup)",
+    )
 
     @property
     def buzzy_i2v_prompt(self) -> str:
@@ -77,6 +81,10 @@ class ProductionManifest(BaseModel):
         description="Locked wardrobe/hair/setting across I2V cuts",
     )
     max_i2v_retries_per_cut: int = Field(default=3, ge=1, le=10)
+    hero_asset_handle: str | None = Field(
+        default=None,
+        description="Optional registered fal hero handle (e.g. canpitch-hero-base)",
+    )
     audio_soundscape: dict[str, Any] | None = None
     made_with_ai_required: bool = True
     cuts: list[CutI2VSpec] = Field(min_length=1)
