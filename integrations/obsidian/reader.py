@@ -235,6 +235,11 @@ class VaultReader:
                     mistakes_total += 1
         ranked.sort(key=lambda item: item[0])
 
+        recent_notes: list[VaultNote] = []
+        if recent_wiki_count > 0:
+            recent_notes = self.recent_wiki_notes(recent_wiki_count, reel_scripts_only=True)
+        recent_ranks = {note.path: str(rank) for rank, note in enumerate(recent_notes, start=1)}
+
         context, remaining = [], self.max_chars
         mistakes_left = mistakes_total
         per_note_cap = max(self.max_chars // 3, 1)
@@ -249,11 +254,12 @@ class VaultReader:
             if content:
                 context.append({"path": note.path, "kind": note.kind, "content": content})
                 remaining -= len(content)
-        if recent_wiki_count > 0 and remaining > 0:
+        if recent_ranks:
+            for item in context:
+                if rank := recent_ranks.get(item["path"]):
+                    item["recent_reel_script_rank"] = rank
             seen = {item["path"] for item in context}
-            for rank, note in enumerate(
-                self.recent_wiki_notes(recent_wiki_count, reel_scripts_only=True), start=1
-            ):
+            for note in recent_notes:
                 if note.path in seen or remaining <= 0:
                     continue
                 limit = min(remaining, per_note_cap)
@@ -264,7 +270,7 @@ class VaultReader:
                             "path": note.path,
                             "kind": note.kind,
                             "content": content,
-                            "recent_reel_script_rank": str(rank),
+                            "recent_reel_script_rank": recent_ranks[note.path],
                         }
                     )
                     remaining -= len(content)

@@ -441,6 +441,22 @@ def test_search_matches_japanese_without_spaces(vault):
     assert [note["path"] for note in VaultReader(vault).load_context("再試行の上限")] == ["wiki/a.md"]
 
 
+def test_recent_reel_script_rank_applied_when_note_already_in_context(vault):
+    """Topic-matched recent scripts must still get recent_reel_script_rank for the critic."""
+    topic = "急に振られる会議リール"
+    path = put(
+        vault,
+        "wiki/prior-reel.md",
+        f"---\ntopic: {topic}\ntags:\n  - canpitch-reel-script\n---\n# prior reel\n",
+    )
+    import time
+
+    os.utime(path, (time.time(), time.time()))
+    (item,) = VaultReader(vault).load_context(topic, recent_wiki_count=3)
+    assert item["path"] == "wiki/prior-reel.md"
+    assert item["recent_reel_script_rank"] == "1"
+
+
 def test_mistakes_guardrails_load_even_when_topic_scores_low_relevance(vault):
     """E2E: guardrail notes must not be dropped by wiki-style relevance filtering."""
     topic = "英語会議でYesと言ってしまった主人公の心の声リール"
