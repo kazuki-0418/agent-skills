@@ -34,6 +34,14 @@ CANPITCH_BRIEF = {
         "SNS投稿で「英語会議で急に振られて頭が真っ白、あとから案が浮かぶ」と当事者が述べた事例。"
     ),
     "pre_publish_thresholds": None,
+    "visual_rules": (
+        "主人公は紺のジャケット・黒髪ボブ・自宅デスクの同じ照明。カット間で服と背景を変えない。"
+    ),
+    "audio_soundscape": {
+        "ambient_or_diegetic": "薄い室内ノイズと0.5s video-call join chime",
+        "pre_speech_pause": True,
+    },
+    "i2v_long_segment_justified_cut_indices": [1],
 }
 EVIDENCE = {
     "claim": "LangGraph stops a run that exceeds its recursion limit",

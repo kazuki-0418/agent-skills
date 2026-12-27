@@ -237,8 +237,15 @@ def test_mechanical_verifier_real_mp4_join_chime_and_resolution(tmp_path):
     _keyframe_json(kdir / "keyframe_cut_0.json")
     _keyframe_json(kdir / "keyframe_cut_1.json")
     lines = manifest["expected_spoken_lines"]
+    _publish_meta = {
+        "transcript_path": str(_write_transcript(tmp_path, lines)),
+        "mute_first_3s_pass": True,
+        "sound_on_opening_pass": True,
+        "made_with_ai": True,
+        "is_ai_generated": True,
+    }
     good.with_suffix(".meta.json").write_text(
-        json.dumps({"transcript_path": str(_write_transcript(tmp_path, lines))}),
+        json.dumps(_publish_meta),
         encoding="utf-8",
     )
     silent.with_suffix(".meta.json").write_text(
@@ -298,6 +305,8 @@ def _write_transcript(tmp_path: Path, lines: list[str]) -> Path:
 def test_production_cli_e2e_interrupt_resume(tmp_path, capsys):
     draft_path = tmp_path / "draft.json"
     draft_path.write_text(json.dumps(REEL, ensure_ascii=False), encoding="utf-8")
+    brief_path = tmp_path / "brief.yaml"
+    brief_path.write_text(yaml.safe_dump(CANPITCH_BRIEF, allow_unicode=True), encoding="utf-8")
     art = tmp_path / "artifacts"
     db = tmp_path / "prod.sqlite"
     tid = "cli-e2e-thread"
@@ -306,6 +315,8 @@ def test_production_cli_e2e_interrupt_resume(tmp_path, capsys):
         [
             "--draft-json",
             str(draft_path),
+            "--brief",
+            str(brief_path),
             "--artifact-dir",
             str(art),
             "--checkpoint-db",
@@ -323,6 +334,8 @@ def test_production_cli_e2e_interrupt_resume(tmp_path, capsys):
             [
                 "--draft-json",
                 str(draft_path),
+                "--brief",
+                str(brief_path),
                 "--artifact-dir",
                 str(art),
                 "--checkpoint-db",

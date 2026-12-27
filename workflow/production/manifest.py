@@ -72,6 +72,13 @@ class ProductionManifest(BaseModel):
     require_i2v_acting_clips: bool = True
     forbidden_static_slideshow: bool = True
     safe_zone_1080x1920: bool = True
+    visual_rules: NonBlank | None = Field(
+        default=None,
+        description="Locked wardrobe/hair/setting across I2V cuts",
+    )
+    max_i2v_retries_per_cut: int = Field(default=3, ge=1, le=10)
+    audio_soundscape: dict[str, Any] | None = None
+    made_with_ai_required: bool = True
     cuts: list[CutI2VSpec] = Field(min_length=1)
     expected_spoken_lines: list[NonBlank] = Field(min_length=1)
 
