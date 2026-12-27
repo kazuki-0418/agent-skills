@@ -23,6 +23,8 @@ FAL_QUEUE_BASE = "https://queue.fal.run"
 
 LEGACY_I2V_MODEL_BUZZY = "buzzy-ai-i2v"
 LEGACY_I2V_MODEL_SEEDANCE = "seedance-i2v"
+LEGACY_IMAGE_MODEL_BUZZY = "buzzy-ai-still"
+LEGACY_IMAGE_MODEL_SEEDANCE = "seedance-still"
 
 SPEC_VERSION = "2026-12-27"
 

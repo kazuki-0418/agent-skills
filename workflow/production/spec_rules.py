@@ -11,11 +11,16 @@ from ..domains.canpitch_reel import CanpitchReelScriptDraft
 from .manifest import CutI2VSpec, ProductionManifest
 from .providers.constants import (
     FAL_I2V_MODEL,
-    FAL_IMAGE_MODEL_EDIT,
+    LEGACY_I2V_MODEL_BUZZY,
+    LEGACY_I2V_MODEL_SEEDANCE,
     MediaProvider,
     default_media_provider,
 )
-from .providers.manifest_compat import reject_deprecated_provider_for_new_run
+from .providers.manifest_compat import (
+    default_image_model_for_provider,
+    default_video_model_for_provider,
+    reject_deprecated_provider_for_new_run,
+)
 
 _DEFAULT_SPEC = Path(__file__).resolve().parent.parent / "specs" / "05-reel-production-specs.md"
 
@@ -292,15 +297,29 @@ def _needs_prototype(draft: Mapping[str, Any], brief: Mapping[str, Any] | None) 
     return False
 
 
-def _build_i2v_prompt(beat: Mapping[str, Any], *, cut_index: int) -> tuple[str, str]:
+def _build_i2v_prompt(
+    beat: Mapping[str, Any],
+    *,
+    cut_index: int,
+    provider: str | MediaProvider,
+) -> tuple[str, str]:
     visual = str(beat.get("visual_emotion_reason", "")).strip()
     spoken = str(beat.get("spoken_line", "")).strip()
     motion = (
         f"Acting clip cut {cut_index}: emotion-led gaze, head tilt, and shoulder movement. "
         f"Lip-sync subtle; do not flatten expression. Scene intent: {visual}"
     )
+    provider_value = provider.value if isinstance(provider, MediaProvider) else str(provider)
+    if provider_value == MediaProvider.SEEDANCE.value:
+        lead = f"Seedance {LEGACY_I2V_MODEL_SEEDANCE} I2V, 9:16, subtle continuous motion from reference still. "
+    elif provider_value == MediaProvider.BUZZY.value:
+        lead = f"Buzzy AI {LEGACY_I2V_MODEL_BUZZY} I2V, 9:16, subtle continuous motion from reference still. "
+    else:
+        lead = (
+            f"fal.ai {FAL_I2V_MODEL} I2V, 9:16, 720p, subtle continuous motion from reference still. "
+        )
     prompt = (
-        f"fal.ai {FAL_I2V_MODEL} I2V, 9:16, 720p, subtle continuous motion from reference still. "
+        f"{lead}"
         "No readable in-frame text, logos, or UI screens. "
         f"{motion} Dialogue energy: {spoken[:120]}"
     )
@@ -365,7 +384,7 @@ def validate_and_build_manifest(
     spoken_lines: list[str] = [script.hook_line]
     motion_notes_list: list[str] = []
     for index, beat in enumerate(script.beats):
-        prompt, motion = _build_i2v_prompt(beat.model_dump(), cut_index=index)
+        prompt, motion = _build_i2v_prompt(beat.model_dump(), cut_index=index, provider=provider)
         motion_notes_list.append(motion)
         cuts.append(
             CutI2VSpec(
@@ -400,8 +419,8 @@ def validate_and_build_manifest(
 
     manifest = ProductionManifest(
         provider=provider_value,
-        image_model=FAL_IMAGE_MODEL_EDIT,
-        video_model=FAL_I2V_MODEL,
+        image_model=default_image_model_for_provider(provider_value),
+        video_model=default_video_model_for_provider(provider_value),
         format_type=script.format_type,
         single_voice_id=_DEFAULT_VOICE_ID,
         require_video_call_join_sfx=require_join,

@@ -11,10 +11,28 @@ from .constants import (
     FAL_IMAGE_MODEL_EDIT,
     LEGACY_I2V_MODEL_BUZZY,
     LEGACY_I2V_MODEL_SEEDANCE,
+    LEGACY_IMAGE_MODEL_BUZZY,
+    LEGACY_IMAGE_MODEL_SEEDANCE,
     MediaProvider,
     default_media_provider,
     is_deprecated_provider,
 )
+
+
+def default_image_model_for_provider(provider: str) -> str:
+    if provider == MediaProvider.BUZZY.value:
+        return LEGACY_IMAGE_MODEL_BUZZY
+    if provider == MediaProvider.SEEDANCE.value:
+        return LEGACY_IMAGE_MODEL_SEEDANCE
+    return FAL_IMAGE_MODEL_EDIT
+
+
+def default_video_model_for_provider(provider: str) -> str:
+    if provider == MediaProvider.BUZZY.value:
+        return LEGACY_I2V_MODEL_BUZZY
+    if provider == MediaProvider.SEEDANCE.value:
+        return LEGACY_I2V_MODEL_SEEDANCE
+    return FAL_I2V_MODEL
 
 
 def _infer_legacy_provider(raw: Mapping[str, Any]) -> str | None:
@@ -27,7 +45,6 @@ def _infer_legacy_provider(raw: Mapping[str, Any]) -> str | None:
         return MediaProvider.BUZZY.value
     if "seedance" in lower:
         return MediaProvider.SEEDANCE.value
-    # Legacy winners often stored buzzy_i2v_prompt without provider fields.
     for cut in raw.get("cuts") or []:
         if not isinstance(cut, Mapping):
             continue
@@ -40,7 +57,6 @@ def coerce_cut_spec(raw: Mapping[str, Any]) -> dict[str, Any]:
     out = dict(raw)
     if not out.get("i2v_prompt") and out.get("buzzy_i2v_prompt"):
         out["i2v_prompt"] = out["buzzy_i2v_prompt"]
-    # ``CutI2VSpec`` is strict; legacy field name is read-only via alias.
     out.pop("buzzy_i2v_prompt", None)
     return out
 
@@ -52,17 +68,16 @@ def coerce_production_manifest(raw: Mapping[str, Any]) -> dict[str, Any]:
         legacy = _infer_legacy_provider(raw)
         out["provider"] = legacy or default_media_provider().value
 
+    provider = str(out["provider"])
+    out.pop("buzzy_model", None)
+
     cuts = [coerce_cut_spec(c) for c in out.get("cuts") or [] if isinstance(c, Mapping)]
     out["cuts"] = cuts
 
     if not out.get("image_model"):
-        out["image_model"] = FAL_IMAGE_MODEL_EDIT
+        out["image_model"] = default_image_model_for_provider(provider)
     if not out.get("video_model"):
-        vm = str(out.get("buzzy_model") or "")
-        if vm in {LEGACY_I2V_MODEL_BUZZY, LEGACY_I2V_MODEL_SEEDANCE}:
-            out["video_model"] = vm
-        else:
-            out["video_model"] = FAL_I2V_MODEL
+        out["video_model"] = default_video_model_for_provider(provider)
 
     if out.get("default_i2v_duration_sec") is None:
         out["default_i2v_duration_sec"] = FAL_I2V_DEFAULT_DURATION_SEC

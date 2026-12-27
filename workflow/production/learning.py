@@ -29,6 +29,7 @@ SKIP_LOW_HOOK_MIN = 0.70
 HOLD_RATIO_WEAK = 0.40
 
 from .providers.constants import FAL_I2V_MODEL, default_media_provider
+from .providers.manifest_compat import coerce_production_manifest
 _DEFAULT_VOICE_SPEED = 1.0
 
 PROTECTED_PLAYBOOKS_DIR = "playbooks"
@@ -328,7 +329,12 @@ def build_production_tags(
 ) -> dict[str, Any]:
     draft = state.get("draft") or {}
     brief = state.get("pre_production_brief")
-    manifest = state.get("production_manifest") or {}
+    manifest_raw = state.get("production_manifest") or {}
+    manifest = (
+        coerce_production_manifest(manifest_raw)
+        if manifest_raw
+        else {}
+    )
     duration = _duration_from_state(state)
     raw = {
         "run_id": state.get("run_id"),
@@ -338,7 +344,7 @@ def build_production_tags(
         "hook_archetype": _hook_archetype(draft),
         "has_on_screen_hook_text": _has_on_screen_hook_text(draft),
         "duration_sec": duration,
-        "provider": manifest.get("provider") or default_media_provider().value,
+        "provider": manifest.get("provider"),
         "image_model": manifest.get("image_model"),
         "video_model": manifest.get("video_model"),
         "i2v_cut_count": len(manifest.get("cuts") or []),
@@ -427,7 +433,8 @@ def compose_winning_recipe(
     thread_id: str | None,
 ) -> tuple[str, dict[str, Any], str]:
     draft = state.get("draft") or {}
-    manifest = state.get("production_manifest") or {}
+    manifest_raw = state.get("production_manifest") or {}
+    manifest = coerce_production_manifest(manifest_raw) if manifest_raw else {}
     topic = str(state.get("topic") or draft.get("title") or "canpitch reel production")
     root = Path(state["artifact_dir"])
     keyframes = list(state.get("keyframe_paths") or [])
@@ -442,7 +449,7 @@ def compose_winning_recipe(
                 "timing_sec": cut.get("timing_sec"),
                 "i2v_prompt": cut.get("i2v_prompt") or cut.get("buzzy_i2v_prompt"),
                 "buzzy_i2v_prompt": cut.get("buzzy_i2v_prompt") or cut.get("i2v_prompt"),
-                "model": manifest.get("video_model") or FAL_I2V_MODEL,
+                "model": manifest.get("video_model"),
                 "reference_hash": ref_hash,
                 "motion_notes": cut.get("motion_notes"),
             }
@@ -467,7 +474,7 @@ def compose_winning_recipe(
         f"- voice_speed: {_DEFAULT_VOICE_SPEED}",
         f"- provider: {manifest.get('provider')}",
         f"- image_model: {manifest.get('image_model')}",
-        f"- video_model: {manifest.get('video_model') or FAL_I2V_MODEL}",
+        f"- video_model: {manifest.get('video_model')}",
         f"- join_sfx_peak_db: {remotion.get('join_chime_peak_db')}",
         f"- require_video_call_join_sfx: {manifest.get('require_video_call_join_sfx')}",
         f"- remotion safe_zone_1080x1920: {manifest.get('safe_zone_1080x1920', True)}",
