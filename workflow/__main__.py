@@ -1,4 +1,4 @@
-"""Run the sample domain: ``python -m workflow "task" -r "requirement"``. Calls the Claude CLI."""
+"""Run one domain: ``python -m workflow "task" -r "requirement"``. Calls the Claude CLI."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-from . import build_graph, initial_state
+from . import DOMAINS, build_graph, get_domain, initial_state
 from ._critic import CriticError
 from .nodes import ResearchError
 from .state import DEFAULT_MAX_RETRIES
@@ -19,6 +19,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-r", "--requirement", action="append", default=[], help="repeatable")
     parser.add_argument(
         "-q", "--question", action="append", help="what needs evidence; repeatable (default: the requirements)"
+    )
+    parser.add_argument(
+        "--domain",
+        choices=sorted(DOMAINS),
+        default="technical_article",
+        help="what to write (default: %(default)s)",
     )
     parser.add_argument("--topic", help="wiki topic to reuse (default: the task)")
     parser.add_argument(
@@ -39,8 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
+    domain = get_domain(args.domain)
     try:
-        for update in build_graph(vault=args.vault).stream(state, stream_mode="updates"):
+        for update in build_graph(vault=args.vault, domain=domain).stream(state, stream_mode="updates"):
             for node, change in update.items():
                 state.update(change)
                 print(f"[{node}] {change['history'][-1]['detail']}", file=sys.stderr)

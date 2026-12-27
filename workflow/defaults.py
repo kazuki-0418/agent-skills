@@ -73,7 +73,8 @@ class ClaudeCodeGenerator:
 
     def __call__(self, state: WorkflowState, domain: DomainSpec) -> Any:
         forbidden = ", ".join(domain.draft_model.forbidden_words) or "none"
-        speculative = ", ".join(domain.draft_model.speculative_words) or "none"
+        words = ", ".join(domain.draft_model.speculative_words)
+        hedges = f" Hedging words are rejected: {words}." if words else ""
         # Without the `gap` tag, so items can be copied into the draft unchanged.
         fields = set(Evidence.model_fields)
         evidence = [{k: v for k, v in item.items() if k in fields} for item in state.get("evidence", [])]
@@ -84,7 +85,7 @@ class ClaudeCodeGenerator:
                 "State only facts proven by the evidence in the user message. Copy each item you use into the "
                 "draft's evidence unchanged, and list every factual statement in claims with evidence_refs "
                 "pointing at it. Never guess and never invent a source. Leave out anything in "
-                f"unanswered_gaps. Hedging words are rejected: {speculative}.\n"
+                f"unanswered_gaps.{hedges}\n"
                 "The draft is saved as an Obsidian note named after its title. Set created to today, and "
                 "wikilinks to related notes among those in vault_notes, or to an empty list.\n"
                 "vault_notes are background from the vault. Follow the style and process advice in them, and "

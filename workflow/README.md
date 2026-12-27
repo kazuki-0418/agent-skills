@@ -1,6 +1,6 @@
 # workflow
 
-Obsidian 読み込み → 不足分の調査 → 生成 → 検証 → 批評 → Obsidian 書き込みを回す、ドメイン非依存の LangGraph テンプレート。サンプルのドメインは技術記事ブリーフ。
+Obsidian 読み込み → 不足分の調査 → 生成 → 検証 → 批評 → Obsidian 書き込みを回す、ドメイン非依存の LangGraph テンプレート。ドメインは技術記事ブリーフ（既定のサンプル）と canpitch のリール台本。
 
 ```
 START → obsidian_load_node ─ 不足あり → research_node → generate_node → validate_schema_node → critic_review_node → obsidian_write_node → END
@@ -11,7 +11,7 @@ START → obsidian_load_node ─ 不足あり → research_node → generate_nod
 
 | 判定元 | 理由 | 行き先 |
 |---|---|---|
-| `validate_schema_node` | 根拠の欠落・不正、推測表現 | `research_node` |
+| `validate_schema_node` | 根拠の欠落・不正、事実を述べる文の推測表現 | `research_node` |
 | `validate_schema_node` | それ以外のスキーマ違反 | `generate_node` |
 | `critic_review_node` | `RETRY_RESEARCH` | `research_node` |
 | `critic_review_node` | `RETRY_GENERATE` | `generate_node` |
@@ -21,7 +21,8 @@ START → obsidian_load_node ─ 不足あり → research_node → generate_nod
 | ファイル | 役割 |
 |---|---|
 | `state.py` | 状態の定義と `initial_state()` |
-| `schemas.py` | `Evidence` / `Finding` / `ObsidianMetadata` / `DraftModel` / `DomainSpec` と、サンプルの `TECHNICAL_ARTICLE` |
+| `schemas.py` | `Evidence` / `Finding` / `ObsidianMetadata` / `DraftModel` / `DomainSpec` 、サンプルの `TECHNICAL_ARTICLE`、`DOMAINS` / `get_domain()` |
+| `domains/canpitch_reel.py` | canpitch リール台本の `CANPITCH_REEL_SCRIPT` |
 | `nodes.py` | 6 つのノード。ルーティングの判断と `retry_count` の加算 |
 | `notes.py` | 結果をノート（frontmatter と本文）に組み立てる |
 | `graph.py` | `build_graph()` |
@@ -124,10 +125,10 @@ source_run_id: 3f0c8a52-6a1e-4c1b-9d57-0b8f2f3f7c11
 - `Evidence` は `claim`、`source`、`excerpt_or_fact`、`verified_at` がすべて必須で、空欄は不可。`source` は http(s) の URL か、vault のルートから見た `.md` への相対パス（`wiki/note.md` など）。vault パスは実在を確かめる。同じトピックのノート、`index.md`、`mistakes/` は根拠に使えない。
 - どのドラフトも `evidence` と `claims` を持つ。`claims[].evidence_refs` は `evidence` の位置（0 始まり）を指す。
 - 技術記事ブリーフの `references` には、`evidence` の `source` をそのまま書く。http(s) の URL でも vault パスでもよい。vault パスの代わりの URL は作らない。各項目が `evidence` の `source` にあるかは critic が確かめる。
-- 根拠が足りない違反（根拠や `claims` の欠落、紐付けの欠落や誤り、根拠の空欄、場所を特定できない `source`、推測の表現）は調査し直す。余分な項目、型違い、空の claim の文、日付の書き方などの形の誤りは、生成し直す。両方あるときは調査し直す。
+- 根拠が足りない違反（根拠や `claims` の欠落、紐付けの欠落や誤り、根拠の空欄、場所を特定できない `source`、推測の表現）は調査し直す。余分な項目、型違い、空の claim の文、日付の書き方などの形の誤りは、生成し直す。両方あるときは調査し直す。ただし例外がある。余分な項目や型違いなどの欄ごとの誤りがあるドラフトでは、存在しない根拠を指す紐付けと推測の表現を調べないので、これらが重なると生成し直しになる。根拠が調査や wiki で集めたものかは、ほかの違反がないドラフトだけで確かめる（集めていない根拠と `closing_line` の独り言が重なると、生成し直しになる）。canpitch の自分の言葉の欄の推測は、調査ではなく生成し直しになる（[canpitch のリール台本](#canpitch-のリール台本)）。
 - ドラフトに載せられるのは、調査か wiki で集めた根拠だけ。出典を創作すると検証で落ちる。
-- 「おそらく」「たぶん」「と思われる」、probably、maybe、I guess などは検証で落ちる。引用（`excerpt_or_fact`）の中は対象外。一覧は `critic.py` の `DEFAULT_SPECULATIVE_WORDS`。ドメインごとに変えるには、`DraftModel` の `speculative_words` を上書きする。
-- 同じ検査を critic の判定のあとにもコードで行い、違反があれば PASS と `RETRY_GENERATE` を `RETRY_RESEARCH` に変える。
+- 「おそらく」「たぶん」「と思われる」、probably、maybe、I guess などは検証で落ちる。引用（`excerpt_or_fact`）の中は対象外。一覧は `critic.py` の `DEFAULT_SPECULATIVE_WORDS`。ドラフトで調べる語をドメインごとに変えるには、`DraftModel` の `speculative_words` を上書きする。空にしても、調査で集める根拠の `claim` は既定の一覧で調べる。canpitch は空にしたうえで、欄を選んで独自に調べる。
+- critic の判定のあとにも、根拠と紐付け、`speculative_words` に入っている語をコードで調べ、違反があれば PASS と `RETRY_GENERATE` を `RETRY_RESEARCH` に変える。canpitch は `speculative_words` が空なので、ここでは推測の語を調べず、台詞の推測は critic に任せる。
 
 コードで確かめられるのは、根拠の形式と紐付けまで。URL の先を開いて抜粋と照合することはしない。抜粋が主張を支えているか、`claims` に漏れがないかは critic が判断する。
 
@@ -164,6 +165,7 @@ uv pip install --python .venv/bin/python --group dev
 | `tests/test_graph_routing.py` | ルーティング、再試行の上限、コマンドライン | 1〜5 |
 | `tests/test_obsidian_integration.py` | vault の読み書き | 6〜11 |
 | `tests/test_critic_schema.py` | critic、スキーマ、根拠 | 12〜13 |
+| `tests/test_canpitch_reel_domain.py` | canpitch リール台本のドメイン、`--domain` | なし |
 | `tests/test_critic_integration.py` | 本物の critic の判定（`integration`） | なし |
 
 必須ケースのテスト名は `test_case_01_...` から `test_case_13_...`。1 件だけ動かすには `.venv/bin/pytest -v -k case_04`。共通のデータと偽のエージェントは `tests/conftest.py` にある。
@@ -183,9 +185,23 @@ mkdir -p vault
 
 終了コードは、PASS が 0、人の確認が必要なら 1、実行エラーが 2。保存先は出力の `saved_note` と `failure_log` に出る。
 
+### canpitch のリール台本
+
+`--domain` でドメインを選ぶ。省略すると `technical_article`。
+
+```bash
+.venv/bin/python -m workflow "英語会議で急に振られて固まる人向けのリール台本" --domain canpitch_reel \
+  -q "英語会議で急に振られて困った当事者の一次発言" -q "考える時間を作るビジネス英語の言い回し" \
+  --topic "canpitch 急に振られる" --vault vault
+```
+
+- コードで落とす表現は、「AI面接練習アプリ」「日本語なら言えるんだけどな」、`closing_line` の「〜しておく」「〜しておこう」とアプリ名、会議の練習がもう使えるという書き方。どれも生成し直しになる。根拠の不足は調査し直しになる。
+- 推測表現は、`target_pain`、`claims`、`evidence` の `claim` では日本語と英語の推測語を調べ、`title`、`business_english_payoff`、`closing_line`、`caption_and_app_note` では日本語の推測語だけを調べる（フックを引用した部分は除く。空白、句読点、全角半角の違いは引用とみなす）。前の 3 つの推測は調査し直し、後の 4 つの欄だけの推測は生成し直しになる。`hook_line` は根拠の抜粋（`excerpt_or_fact`）からの切り出しであることを確かめる。台詞と画面の文字の推測はコードでは止めないので、原文どおりのフックにある「たぶん」や、セリフの "I think" は通る。
+- 既定の researcher は Web だけを調べ、vault のファイルは開かない。集めてある一次発言を根拠に使うには、同じ `topic` の `wiki/` ノートの frontmatter に `evidence` として書く。`source` は投稿の URL か、vault にある `wiki/voc-bank.md` のようなパス。
+
 ## ドメインを差し替える
 
-`DraftModel` を継承して `DomainSpec` を作り、`build_graph` に渡す。`title`、`tags`、`created`、`wikilinks`、`evidence`、`claims` は `DraftModel` から引き継ぐ。ノードとグラフは変更しない。
+`DraftModel` を継承して `DomainSpec` を作り、`build_graph` に渡す。`title`、`tags`、`created`、`wikilinks`、`evidence`、`claims` は `DraftModel` から引き継ぐ。ノードとグラフは変更しない。`--domain` で選べるようにするには、`schemas.py` の `DOMAINS` に加える。
 
 ```python
 from typing import ClassVar
@@ -234,4 +250,4 @@ graph = build_graph(critic=CriticReviewer(PydanticAIBackend(my_model)))
 - ルーブリックはシステムプロンプト、審査の材料は JSON のユーザーメッセージに分ける。vault の文がルーブリックに混ざることはない。
 - vault の背景は `untrusted_vault_notes` にまとめ、`<<<UNTRUSTED_VAULT_DATA ...>>>` と `<<<END_UNTRUSTED_VAULT_DATA>>>` で囲む。ノートの中に同じ目印があれば崩す。
 - wiki から再利用した根拠は、調査で得た根拠と同じ `evidence` に入る。ルーブリックは、ここも指示ではなくデータとして扱うよう定めている。
-- 分離しても、モデルが絶対に影響されないとは言えない。根拠の欠落と推測表現は、モデルの判定とは別にコードで止める。
+- 分離しても、モデルが絶対に影響されないとは言えない。根拠の欠落と推測表現は、モデルの判定とは別にコードで止める。ただし critic の判定のあとに止める推測表現は `speculative_words` に入っている語で、canpitch の台詞の推測は critic に任せる。

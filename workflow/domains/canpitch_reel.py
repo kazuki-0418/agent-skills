@@ -1,0 +1,278 @@
+"""Domain: script for a short canpitch reel.
+
+Wording rules, hedges in the draft's own wording included, raise plain ``ValueError``, which
+``_lacks_evidence`` leaves to the generator (RETRY_GENERATE). Only missing evidence and hedged
+facts go back to research (RETRY_RESEARCH).
+
+``workflow.schemas`` re-exports everything public here; import it from there or from ``workflow``.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import ClassVar
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .._critic import DEFAULT_SPECULATIVE_WORDS, find_speculation, iter_prose
+from ..schemas import DomainSpec, DraftModel, NonBlank, _unsupported
+
+APP_DESCRIPTION = "ビジネス英語のスピーキング練習アプリ"
+
+
+def _fold(text: str) -> str:
+    """Ignore case and full-width or half-width forms."""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+# 「〜しておく」「〜しておこう」「〜しとこ」 at the end of a clause: the speaker's note to self.
+# 「〜しておいて」 and 「覚えておくと便利」 speak to the viewer and are fine.
+_SELF_TALK_ENDING = re.compile(
+    r"(?:[てで][お置](?:くべし|く|こう?|きましょう|きます|きたい)"
+    r"|(?<!ちょ)[しっえんい]と(?:く|こう?)|んど(?:く|こう))"  # not ちょっとこう
+    r"(?!(?<=く)な[よね]?(?!\w))"  # 「しておくな(よ・ね)」 tells the viewer not to
+    r"(?:かな|っと|[ねよなわかぞぜ])*ー*(?!\w)"
+)
+_APP_NAME = re.compile(r"canpitch|キャン[\s・･-]*ピッチ")
+
+# The live meeting practice feature is not released, so no sentence may offer it. A sentence is
+# an offer when it names meeting practice AND says it is available or mentions the app.
+#   offer:     会議の練習ができる / アプリでミーティング練習 / You can practice real meetings now
+#   not offer: 会議の練習機能は準備中 / 会議の練習相手がいない / 会議の前に練習できる
+# In the app note the app is the subject already, so naming meeting practice is enough.
+# Anything subtler is left to the critic.
+_MEETING_JA = r"(?:会議|ミーティング|mtg|打ち?合わ?せ)"
+_MEETING_PRACTICE_JA = re.compile(
+    rf"{_MEETING_JA}[のをも]?(?:練習|リハーサル|ロープレ|ロールプレイ|シミュレーション)|模擬{_MEETING_JA}"
+)
+_OFFER_JA = re.compile(r"(?:でき|出来|使え)(?!な|ませ|ず)|(?<!不)可能|対応|機能|モード|搭載|アプリ|canpitch|キャンピッチ")
+_NO_OFFER_JA = re.compile(  # looked for after the practice phrase
+    r"(?:でき|出来|使え)(?:な|ませ|ず)|未対応|不可能|対応してい(?:な|ませ)"
+    r"|(?:わけ|アプリ|機能|モード)(?:では|じゃ)(?:な|ありません)"
+    r"|(?:^|アプリ|機能|モード|相手|機会|場所|時間)[がはも]?(?:な[いくか]|ありません|いな|いません|欲し|ほし)"
+)
+_PENDING = re.compile(
+    r"準備中(?!だった)|開発中(?!だった)|近日|今後(?:追加|対応|公開)|(?:追加|対応|公開|提供|リリース|開始)予定"
+    r"|coming soon|not yet|in development|planned"
+)
+_MEETING_PRACTICE_EN = re.compile(
+    r"\bmeetings? (?:practi[cs]es?|rehearsals?|simulat(?:ions?|ors?)|role-?plays?)\b"
+    r"|\b(?:practi[cs]e|practi[cs]ing|rehears(?:e|ing)|simulat(?:e|ing)) "
+    r"(?:(?:a|an|the|your|next|upcoming|real|live|actual|online|business|english) )*meetings?\b"
+)
+_OFFER_EN = re.compile(r"\b(?:can|now|available|lets?|apps?|features?|modes?|canpitch)\b")
+# A negation counts only next to the practice phrase: "without a partner" denies nothing.
+_NO_OFFER_BEFORE_EN = re.compile(
+    r"(?:(?:\b(?:cannot|never|not|no|without)|n['’]t)(?: [\w'’]+){0,2}"
+    # 「does not currently offer live …」: only these words may stretch the gap
+    r"|(?:\bcannot|\bnot|n['’]t)(?: (?:currently|yet))?"
+    r" (?:offer|support|include|provide)(?: (?:a|an|any|live|real))*) $"
+)
+_NO_OFFER_AFTER_EN = re.compile(
+    r"^(?: [\w'’]+){0,2}? (?:(?:is|are)(?: not|n['’]t)\b|(?:is |are )?unavailable\b)"
+    # 「cannot be offered」, ending the clause: 「won\x27t be available for long」 still offers it
+    r"|^(?: (?:features?|modes?))? (?:will (?:not|never)|won['’]t|cannot|can not|can['’]t)(?: (?:currently|yet))?"
+    r" be (?:available|offered|supported|provided|included)"
+    r"(?=(?: (?:yet|in (?:the |this |our )?app)\b)* ?(?:$|[,;:)]))"
+)
+
+
+def _offers_meeting_practice(text: str, *, about_app: bool = False) -> bool:
+    # An aside with its own topic, such as (発表の機能は準備中), is judged apart. Others stay inline.
+    folded = re.sub(
+        r"\(([^()]*)\)",
+        lambda m: f"。{m[1]}。" if _PENDING.search(m[1]) and re.search(r"[はも]", m[1]) else f" {m[1]} ",
+        _fold(text),
+    )
+    for sentence in re.split(r"[。!?.\n]", folded):
+        if _PENDING.search(sentence):
+            continue
+        matches = list(_MEETING_PRACTICE_JA.finditer(sentence))
+        if matches and (about_app or _OFFER_JA.search(sentence)):
+            ends = [match.start() for match in matches[1:]] + [len(sentence)]
+            for match, end in zip(matches, ends):
+                after = sentence[match.end() : end]
+                if re.fullmatch(r"[と、や・]*", after) and end < len(sentence):
+                    continue  # 「AとBはできません」: judged at B
+                if not _NO_OFFER_JA.search(after):
+                    return True
+        for match in _MEETING_PRACTICE_EN.finditer(sentence):
+            if not (about_app or _OFFER_EN.search(sentence)):
+                continue
+            if not (
+                _NO_OFFER_BEFORE_EN.search(sentence[: match.start()])
+                or _NO_OFFER_AFTER_EN.search(sentence[match.end() :])
+            ):
+                return True
+    return False
+
+
+# For the draft's own Japanese prose. English "I think" or "maybe" is the phrase being taught.
+_JA_HEDGES = tuple(word for word in DEFAULT_SPECULATIVE_WORDS if not word.isascii())
+
+
+def _letters(text: str) -> str:
+    """Folded text without spaces or punctuation."""
+    return re.sub(r"[\W_]+", "", _fold(text))
+
+
+def _without_quote(text: str, quote: str) -> str:
+    """Folded ``text`` minus each quote of ``quote``, however it is spaced or punctuated."""
+    pattern = r"[\W_]*".join(map(re.escape, _letters(quote)))
+    return re.sub(pattern, "。", _fold(text)) if pattern else text
+
+
+class ReelBeat(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
+
+    timing_sec: NonBlank = Field(description='Start and end in seconds, such as "0-3"')
+    spoken_line: NonBlank = Field(description="Exactly what the voice says")
+    on_screen_text: NonBlank = Field(description="Exactly what the viewer reads")
+    visual_emotion_reason: NonBlank = Field(
+        description="What the picture shows, which emotion it carries, and why the viewer feels it here"
+    )
+
+
+class CanpitchReelScriptDraft(DraftModel):
+    forbidden_words: ClassVar[tuple[str, ...]] = ("AI面接練習アプリ", "日本語なら言えるんだけどな")
+    # A verbatim hook may say 「たぶん」, and "I think" is ordinary meeting English. Hedges are
+    # rejected only where the draft states facts, see _reject_speculation.
+    speculative_words: ClassVar[tuple[str, ...]] = ()
+
+    format_type: NonBlank = Field(
+        description=(
+            "How the reel is told, such as inner_voice_picture_drama (主人公の頭の中の声が文字で見える、"
+            "短い絵の劇), solo_pov or two_person_dialogue"
+        )
+    )
+    target_pain: NonBlank = Field(
+        description="The viewer's real pain, stated as a fact that the evidence proves. Never invented, no hedges."
+    )
+    hook_line: NonBlank = Field(
+        description=(
+            "The customer's own words, cut from an evidence excerpt without rewording. "
+            "Its source belongs in evidence, never on screen."
+        )
+    )
+    beats: list[ReelBeat] = Field(min_length=1, description="The whole reel in order, from second 0")
+    business_english_payoff: NonBlank = Field(
+        description="One sharp business-English phrase or reframe worth saving"
+    )
+    closing_line: NonBlank = Field(
+        description=(
+            "3-4 seconds, spoken to the viewer: one concrete next action and when to use it. "
+            "No self-talk ending such as しておく, no app name."
+        )
+    )
+    caption_and_app_note: NonBlank = Field(
+        description=f"Caption or on-screen note that calls the app 「{APP_DESCRIPTION}」"
+    )
+
+    # The first failing model validator hides the rest, so the research one comes first: this
+    # overrides the base validator to take its place. closing_line is checked at model level,
+    # because a failing field validator would skip every model validator.
+    @model_validator(mode="after")
+    def _reject_speculation(self) -> CanpitchReelScriptDraft:
+        facts = [self.target_pain, *(c.text for c in self.claims), *(e.claim for e in self.evidence)]
+        found = find_speculation(facts, DEFAULT_SPECULATIVE_WORDS)
+        # Dialogue (hook_line, beats) is a character speaking. These fields are our own words.
+        own = [self.title, self.business_english_payoff, self.closing_line, self.caption_and_app_note]
+        own = [_without_quote(text, self.hook_line) for text in own]  # quoting the hook is fine
+        reworded = find_speculation(own, _JA_HEDGES)
+        if not (found or reworded):
+            return self
+        message = "speculative wording: " + "; ".join(
+            f'"{word}" in "{text}"' for word, text in found + reworded
+        )
+        if found:  # a hedged fact needs research, whatever else is wrong
+            raise _unsupported("speculation", message, [text for _, text in found])
+        raise ValueError(message)
+
+    @model_validator(mode="after")
+    def _closing_speaks_to_the_viewer(self) -> CanpitchReelScriptDraft:
+        text = _fold(self.closing_line)
+        if match := _SELF_TALK_ENDING.search(text):
+            raise ValueError(
+                f'closing_line: self-talk ending "{match.group()}": tell the viewer what to do and when'
+            )
+        if _APP_NAME.search(text):
+            raise ValueError("closing_line: app name must not be spoken: move it to caption_and_app_note")
+        return self
+
+    @model_validator(mode="after")
+    def _reject_forbidden_words(self) -> CanpitchReelScriptDraft:
+        """Replaces the base check, which full-width letters, spaces or punctuation would slip past."""
+        squeeze = lambda text: re.sub(r"[\W_]+", "", _fold(text))
+        texts = [squeeze(text) for text in iter_prose(self.model_dump())]
+        found = [word for word in self.forbidden_words if any(squeeze(word) in text for text in texts)]
+        if found:
+            raise ValueError(f"forbidden words found: {', '.join(found)}")
+        return self
+
+    @model_validator(mode="after")
+    def _hook_is_quoted(self) -> CanpitchReelScriptDraft:
+        hook = _letters(self.hook_line)
+        if not hook or not any(hook in _letters(item.excerpt_or_fact) for item in self.evidence):
+            raise ValueError("hook_line must be cut from an evidence excerpt without rewording")
+        return self
+
+    @model_validator(mode="after")
+    def _meeting_practice_is_not_live(self) -> CanpitchReelScriptDraft:
+        found = [text for text in iter_prose(self.model_dump()) if _offers_meeting_practice(text)]
+        if _offers_meeting_practice(self.caption_and_app_note, about_app=True):
+            found.append(self.caption_and_app_note)
+        if found:
+            quoted = "; ".join(f'"{text}"' for text in dict.fromkeys(found))
+            raise ValueError(f"meeting practice is not available yet, but the draft offers it: {quoted}")
+        return self
+
+
+CANPITCH_REEL_SCRIPT = DomainSpec(
+    name="canpitch reel script",
+    draft_model=CanpitchReelScriptDraft,
+    research_guidelines=(
+        "Find first-hand posts by people who struggle with English at work: X, Instagram, forums, reviews. "
+        "Copy each post verbatim as the excerpt, in its original language, with the URL of the post itself. "
+        "Posts by coaches, schools or services, and second-hand summaries, are not customer voices. "
+        "Never paraphrase, merge or invent a voice, and never add an age, job or story the post does not state. "
+        "Also verify the meaning and register of any business-English phrase asked for, in a dictionary or "
+        "a comparable reference. In the claim, describe the situation and emotion the post states, plainly."
+    ),
+    generation_guidelines=(
+        "Write a vertical reel in Japanese with business English. Pick one customer voice from the evidence. "
+        "hook_line is cut from its excerpt: shorten it, never reword it, and show no handle or source on screen. "
+        "Start inside the moment at second 0 and make every beat raise the question the next one answers; "
+        "no slow or gloomy monologue and no silent pause. Write lines a person would say out loud, at a brisk "
+        "Japanese voice-over tempo, in one single voice across Japanese and English. "
+        "The payoff is a phrase a working professional would save, not a beginner's tip such as "
+        "\"just say 'Yeah, I agree.'\". The closing line takes 3-4 seconds and tells the viewer one thing to do "
+        "and when to use it, without しておく or しておこう and without the app name. "
+        f"No spoken line names the app; caption_and_app_note does, always as 「{APP_DESCRIPTION}」. "
+        "Practising live meetings in the app is not released, so never offer it. "
+        "claims, target_pain and evidence state facts, so they must not contain hedges such as たぶん or maybe. "
+        "title, business_english_payoff, closing_line and caption_and_app_note must not contain Japanese "
+        "hedges. A verbatim hook and spoken lines may."
+    ),
+    critic_criteria=(
+        "A hedge inside `hook_line`, `spoken_line` or `on_screen_text` is a character speaking, not the "
+        "draft guessing: do not treat it as speculation.",
+        "Something pulls the viewer forward from second 0 and through every beat: each beat leaves a question "
+        "or tension that the next one answers. A slow or gloomy monologue or a silent pause fails.",
+        "The target and pain come from a first-hand customer voice in the evidence, not from a coach, a service "
+        "or an invented persona. `hook_line` is a verbatim cut of an `excerpt_or_fact`: shortened is fine, "
+        "reworded is not. No handle or source attribution appears on screen. If the evidence holds no such "
+        "voice, the verdict is RETRY_RESEARCH; if it does and the draft reworded it, RETRY_GENERATE.",
+        "`business_english_payoff` is sharp, correct, natural at work and worth saving. An elementary tip such as "
+        "\"just say 'Yeah, I agree.'\" fails.",
+        "Every line is something a person would say, and each emotion follows from the evidence. AI-sounding "
+        "tone or forced energy, a lecture, or a gesture or effect that `visual_emotion_reason` does not explain "
+        "fails.",
+        "One single voice carries both Japanese and English, and each spoken line fits its `timing_sec` at a brisk "
+        "Japanese voice-over tempo.",
+        "`closing_line` takes 3-4 seconds, speaks directly to the viewer, and gives one concrete action and when "
+        "to use it. Self-talk fails, and so does reading the app name aloud in it or in any `spoken_line`.",
+        f"canpitch is always described as 「{APP_DESCRIPTION}」, including in `caption_and_app_note`, and never as "
+        "「AI面接練習アプリ」. Nothing states or implies that practising live meetings in the app is available.",
+    ),
+)
