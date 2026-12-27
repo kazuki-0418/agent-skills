@@ -7,6 +7,8 @@ from typing import Any
 
 from langgraph.types import interrupt
 
+from integrations.obsidian import VaultError, VaultReader, VaultWriter
+
 from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard
 from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache
@@ -15,10 +17,56 @@ from .qa import MechanicalRenderVerifier, RenderVerifier
 from .cli_support import keyframe_reference_hash, parse_gate_resume
 from .spec_rules import validate_and_build_manifest
 from .state import ProductionState
+from .vault import log_production_failures_to_vault, make_production_failure, production_topic
 
 
 def _hist(state: ProductionState, node: str, detail: str) -> dict[str, Any]:
     return {"history": [{"node": node, "detail": detail}]}
+
+
+def production_vault_load_node(
+    state: ProductionState,
+    *,
+    reader: VaultReader | None = None,
+    writer: VaultWriter | None = None,
+) -> dict[str, Any]:
+    """Load mistakes/ and related vault context for Gate 1 and downstream gates."""
+    node = "production_vault_load_node"
+    update: dict[str, Any] = {"next_node": "production_spec_gate_node"}
+    detail = "no vault configured"
+    try:
+        if writer:
+            writer.check()
+        if reader:
+            reader.check()
+            topic = production_topic(state)
+            update["vault_context"] = reader.load_context(topic, [])
+            detail = f"loaded {len(update['vault_context'])} vault note(s) for {topic!r}"
+    except (VaultError, OSError) as exc:
+        update["vault_error"] = str(exc)
+        detail = f"vault load warning: {exc}"
+    return {**update, **_hist(state, node, detail)}
+
+
+def production_obsidian_write_node(
+    state: ProductionState,
+    *,
+    writer: VaultWriter | None = None,
+) -> dict[str, Any]:
+    """Write production failures to mistakes/ (same format as the script pipeline)."""
+    node = "production_obsidian_write_node"
+    failures = list(state.get("failures") or [])
+    details: list[str] = []
+    update: dict[str, Any] = {}
+    if failures and writer and not state.get("vault_error"):
+        try:
+            update["failure_log"] = log_production_failures_to_vault(state, writer, failures)
+            details.append(f"logged {update['failure_log']}")
+        except (VaultError, OSError, ValueError) as exc:
+            details.append(f"could not log the failure: {exc}")
+    elif failures and not writer:
+        details.append(f"{len(failures)} failure(s) recorded in state only (no vault)")
+    return {**update, **_hist(state, node, "; ".join(details) or "nothing to log")}
 
 
 def production_spec_gate_node(state: ProductionState) -> dict[str, Any]:
@@ -31,12 +79,16 @@ def production_spec_gate_node(state: ProductionState) -> dict[str, Any]:
         spec_path=spec_path,
     )
     if errors:
+        reason = "; ".join(errors)
         return {
             "gate1_errors": errors,
             "production_manifest": None,
             "next_node": "end",
             "outcome": "REJECTED_SPEC",
-            **_hist(state, node, "; ".join(errors)),
+            "failures": [
+                make_production_failure(node, "REJECTED_SPEC", reason, missing=errors),
+            ],
+            **_hist(state, node, reason),
         }
     assert manifest is not None
     return {
@@ -87,6 +139,9 @@ def cheap_stage_approval_node(state: ProductionState) -> dict[str, Any]:
             "cheap_stage_approved": False,
             "next_node": "end",
             "outcome": "MAX_RETRIES",
+            "failures": [
+                make_production_failure(node, "MAX_RETRIES", "cheap stage human rejection"),
+            ],
             **_hist(state, node, "cheap stage rejected"),
         }
     return {
@@ -104,10 +159,12 @@ def paid_generation_node(
     """Gate 3: paid I2V, voice, Remotion with idempotency and budget caps."""
     node = "paid_generation_node"
     if state.get("cheap_stage_approved") is not True:
+        reason = "paid generation blocked: cheap stage not approved"
         return {
             "next_node": "end",
             "outcome": "MAX_RETRIES",
-            **_hist(state, node, "paid generation blocked: cheap stage not approved"),
+            "failures": [make_production_failure(node, "MAX_RETRIES", reason)],
+            **_hist(state, node, reason),
         }
 
     ex = executors or default_fake_executors()
@@ -206,21 +263,25 @@ def paid_generation_node(
             ),
         )
     except BudgetExceededError as exc:
+        detail = str(exc)
         return {
             "credits_spent": budget.credits_spent,
             "paid_retry_counts": budget.retry_counts,
             "cut_video_paths": cut_paths,
             "next_node": "end",
             "outcome": "BUDGET_EXCEEDED",
-            **_hist(state, node, str(exc)),
+            "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            **_hist(state, node, detail),
         }
     except AmbiguousPaidAPIError as exc:
+        detail = f"ambiguous paid API failure: {exc}"
         return {
             "credits_spent": budget.credits_spent,
             "paid_retry_counts": budget.retry_counts,
             "next_node": "end",
             "outcome": "MAX_RETRIES",
-            **_hist(state, node, f"ambiguous paid API failure: {exc}"),
+            "failures": [make_production_failure(node, "MAX_RETRIES", detail)],
+            **_hist(state, node, detail),
         }
 
     return {
@@ -260,12 +321,14 @@ def post_render_qa_node(
         keyframe_paths=list(state.get("keyframe_paths") or []),
     )
     if errors:
+        detail = "; ".join(errors)
         return {
             "qa_errors": errors,
             "qa_passed": False,
             "next_node": "end",
             "outcome": "QA_FAILED",
-            **_hist(state, node, "; ".join(errors)),
+            "failures": [make_production_failure(node, "QA_FAILED", detail, missing=errors)],
+            **_hist(state, node, detail),
         }
     return {
         "qa_errors": [],
@@ -291,7 +354,10 @@ def publish_go_approval_node(state: ProductionState) -> dict[str, Any]:
         return {
             "publish_go": False,
             "next_node": "end",
-            "outcome": "AWAITING_PUBLISH_GO",
+            "outcome": "MAX_RETRIES",
+            "failures": [
+                make_production_failure(node, "MAX_RETRIES", "publish GO human rejection"),
+            ],
             **_hist(state, node, "publish GO denied"),
         }
     return {
@@ -305,5 +371,9 @@ def publish_go_approval_node(state: ProductionState) -> dict[str, Any]:
 def route_production(state: ProductionState) -> str:
     target = state.get("next_node", "end")
     if target == "end":
-        return "__end__"
+        return "production_obsidian_write_node"
     return target
+
+
+def route_from_vault_load(state: ProductionState) -> str:
+    return state.get("next_node", "production_spec_gate_node")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Approved CanpitchReelScriptDraft JSON (from script pipeline output)",
     )
     parser.add_argument("--brief", metavar="PATH", help="optional pre-production brief YAML/JSON")
+    parser.add_argument(
+        "--vault",
+        default=os.environ.get("LLM_WIKI_VAULT") or None,
+        help="Obsidian vault for mistakes/ learning loop (load + write failure logs)",
+    )
     parser.add_argument(
         "--artifact-dir",
         default="production_artifacts",
@@ -101,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with checkpointer_cm as checkpointer:
-            graph = build_production_graph(checkpointer=checkpointer)
+            graph = build_production_graph(vault=args.vault, checkpointer=checkpointer)
             state, waiting = run_production_graph(
                 graph,
                 fresh_state=state,
@@ -120,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
         "rendered_mp4_path",
         "qa_errors",
         "credits_spent",
+        "failures",
+        "failure_log",
+        "vault_context",
         "history",
     )
     print(json.dumps({key: state.get(key) for key in keys}, ensure_ascii=False, indent=2))

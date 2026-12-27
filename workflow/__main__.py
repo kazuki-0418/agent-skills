@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                             "thread_id": prod_thread["configurable"]["thread_id"] + ":production",
                         }
                     }
-                prod_graph = build_production_graph(checkpointer=checkpointer)
+                prod_graph = build_production_graph(vault=args.vault, checkpointer=checkpointer)
                 prod_state, prod_waiting = run_production_graph(
                     prod_graph,
                     fresh_state=prod_fresh,
@@ -214,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
                     "rendered_mp4_path": prod_state.get("rendered_mp4_path"),
                     "qa_errors": prod_state.get("qa_errors"),
                     "gate1_errors": prod_state.get("gate1_errors"),
+                    "failures": prod_state.get("failures"),
+                    "failure_log": prod_state.get("failure_log"),
                     "waiting_on_interrupt": prod_waiting,
                 }
                 production_exit = exit_code_for_state(

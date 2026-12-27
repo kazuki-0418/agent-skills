@@ -218,10 +218,11 @@ python -m workflow "…" --domain canpitch_reel --brief workflow/templates/canpi
 
 # 承認済み台本 JSON だけから制作
 python -m workflow.production --draft-json draft.json --brief workflow/templates/canpitch_reel_brief.example.yaml \
+  --vault vault \
   --artifact-dir artifacts/w53-01 --checkpoint-db checkpoints.sqlite --thread-id w53-prod --resume true
 ```
 
-`--checkpoint-db` は Gate 2/4 の `interrupt()` 再開に必須。`--resume` / `--production-resume` は `Command(resume=…)` 用（`true` または `{"approved":true}`; `{"approved":false}` は却下）。課金 API は executor 注入で差し替え可能。`pytest` は fake executor のみでオフライン。
+`--checkpoint-db` は Gate 2/4 の `interrupt()` 再開に必須。`--resume` / `--production-resume` は `Command(resume=…)` 用（`true` または `{"approved":true}`; `{"approved":false}` は却下）。`--vault` を付けると script パイプラインと同じ `mistakes/` に制作失敗を書き、次回実行時に `mistakes/` を読み戻す（script 側の loader も同じフォルダを読む）。課金 API は executor 注入で差し替え可能。`pytest` は fake executor のみでオフライン。
 
 ## ドメインを差し替える
 

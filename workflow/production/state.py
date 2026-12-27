@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import uuid4
 
+from ..state import ContextNote
+
 ProductionOutcome = Literal[
     "PASS",
     "REJECTED_SPEC",
@@ -33,6 +35,15 @@ class ProductionHistoryEvent(TypedDict, total=False):
     detail: str
 
 
+class ProductionFailure(TypedDict):
+    """Recorded in mistakes/ when a production run fails or is rejected."""
+
+    status: str
+    node: str
+    reason: str
+    missing: list[str]
+
+
 class ProductionState(TypedDict, total=False):
     # Inputs (from script pipeline or CLI JSON)
     draft: dict[str, Any]
@@ -41,6 +52,14 @@ class ProductionState(TypedDict, total=False):
     spec_path: str | None
     spec_profile: Literal["w53_plus", "legacy"]
     run_id: str
+    topic: str
+    task: str
+
+    # Vault learning loop (same mistakes/ folder as the script pipeline)
+    vault_context: list[ContextNote]
+    failures: Annotated[list[ProductionFailure], operator.add]
+    failure_log: str | None
+    vault_error: str | None
 
     # Gate 1
     production_manifest: dict[str, Any] | None
@@ -90,6 +109,7 @@ def initial_production_state(
     if not draft:
         raise ValueError("draft is required for production")
     root = Path(artifact_dir)
+    title = str(draft.get("title") or "canpitch reel production")
     return ProductionState(
         draft=draft,
         pre_production_brief=pre_production_brief,
@@ -97,6 +117,12 @@ def initial_production_state(
         spec_path=spec_path,
         spec_profile=spec_profile,
         run_id=(run_id or "").strip() or str(uuid4()),
+        topic=title,
+        task="canpitch_reel production",
+        vault_context=[],
+        failures=[],
+        failure_log=None,
+        vault_error=None,
         production_manifest=None,
         gate1_errors=[],
         keyframe_paths=[],
