@@ -20,13 +20,17 @@ class BudgetGuard:
     per_cut_retry_limit: int = 2
     retry_counts: dict[str, int] = field(default_factory=dict)
 
-    def charge(self, amount: float, *, label: str) -> None:
+    def ensure_can_charge(self, amount: float, *, label: str) -> None:
         if amount < 0:
             raise ValueError("charge amount must be non-negative")
         if self.credits_spent + amount > self.max_credits:
             raise BudgetExceededError(
-                f"budget cap {self.max_credits} exceeded after {label} ({self.credits_spent}+{amount})"
+                f"budget cap {self.max_credits} would be exceeded by {label} "
+                f"({self.credits_spent}+{amount})"
             )
+
+    def charge(self, amount: float, *, label: str) -> None:
+        self.ensure_can_charge(amount, label=label)
         self.credits_spent += amount
 
     def record_retry(self, cut_key: str) -> None:

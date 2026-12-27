@@ -11,6 +11,8 @@ from langgraph.types import Command
 from conftest import CANPITCH_BRIEF
 from test_canpitch_reel_domain import REEL, reel_with
 from workflow.production import build_production_graph, initial_production_state
+from workflow.production.cli_support import parse_gate_resume
+from workflow.production.qa import _transcript_matches
 from workflow.production.executors import FakeI2VGenerator, ProductionExecutors, default_fake_executors
 from workflow.production.idempotency import IdempotencyCache
 from workflow.production.nodes import paid_generation_node
@@ -40,6 +42,40 @@ def _run_until_interrupt(graph, state, thread: str = "t1"):
 
 
 # --- Gate 1 -----------------------------------------------------------------
+
+
+def test_gate1_rejects_w53_paper_slideshow_without_i2v_acting():
+    """W53 accident: picture-drama copy with on-screen text only, no character-motion spec."""
+    w53 = reel_with(
+        beats=[
+            {
+                **REEL["beats"][0],
+                "visual_emotion_reason": "短い絵の劇。頭の中の声が文字で見える。",
+                "on_screen_text": "頭の中の声",
+            },
+            REEL["beats"][1],
+        ]
+    )
+    manifest, errors = validate_and_build_manifest(
+        w53, pre_production_brief=CANPITCH_BRIEF, spec_profile="w53_plus"
+    )
+    assert manifest is None
+    assert any("missing explicit character-motion" in e for e in errors)
+
+    acting = reel_with(
+        beats=[
+            {
+                **REEL["beats"][0],
+                "visual_emotion_reason": "短い絵の劇。頭の中の声に合わせ、肩と視線で演技する。",
+            },
+            REEL["beats"][1],
+        ]
+    )
+    manifest2, errors2 = validate_and_build_manifest(
+        acting, pre_production_brief=CANPITCH_BRIEF, spec_profile="w53_plus"
+    )
+    assert not errors2
+    assert manifest2 is not None
 
 
 def test_gate1_rejects_static_slideshow_direction():
@@ -107,7 +143,7 @@ def test_gate3_idempotency_cache_prevents_duplicate_paid_calls(tmp_path):
         reference_hash="ref1",
         params={"cut_index": 0},
     )
-    cache.put(key, "cut_0_i2v.mp4")
+    cache.put_completed(key, "cut_0_i2v.mp4")
     assert cache.get(key) == "cut_0_i2v.mp4"
     key2 = cache.paid_key(
         operation="buzzy_i2v",
@@ -122,12 +158,34 @@ def test_gate3_idempotency_cache_prevents_duplicate_paid_calls(tmp_path):
 def test_gate3_budget_cap_halts_cleanly(tmp_path):
     state = _prod_state(tmp_path=tmp_path, max_credits=5.0)
     state["cheap_stage_approved"] = True
+    state["keyframe_paths"] = ["keyframe_cut_0.json", "keyframe_cut_1.json"]
+    (tmp_path / "keyframe_cut_0.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "keyframe_cut_1.json").write_text("{}", encoding="utf-8")
     state["production_manifest"] = validate_and_build_manifest(
         REEL, pre_production_brief=CANPITCH_BRIEF
     )[0].model_dump()
     update = paid_generation_node(state, executors=default_fake_executors())
     assert update["outcome"] == "BUDGET_EXCEEDED"
-    assert update["credits_spent"] <= 5.0
+    assert update.get("credits_spent", 0.0) == 0.0
+
+
+def test_gate_resume_rejects_false_approved_dict():
+    assert parse_gate_resume({"approved": False}) is False
+    assert parse_gate_resume({"approved": True}) is True
+    assert parse_gate_resume({"note": "wait"}) is False
+
+
+def test_transcript_qa_rejects_truncated_line(tmp_path):
+    sidecar = tmp_path / "t.json"
+    sidecar.write_text(
+        '{"lines": ["会議で急に振られて"]}',
+        encoding="utf-8",
+    )
+    errors = _transcript_matches(
+        sidecar,
+        [REEL["hook_line"] + "。勉強しなきゃ。"],
+    )
+    assert errors
 
 
 # --- Gate 4 -----------------------------------------------------------------

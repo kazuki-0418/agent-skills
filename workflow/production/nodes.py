@@ -12,6 +12,7 @@ from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache
 from .manifest import ProductionManifest
 from .qa import MechanicalRenderVerifier, RenderVerifier
+from .cli_support import keyframe_reference_hash, parse_gate_resume
 from .spec_rules import validate_and_build_manifest
 from .state import ProductionState
 
@@ -80,7 +81,7 @@ def cheap_stage_approval_node(state: ProductionState) -> dict[str, Any]:
         "keyframe_paths": state.get("keyframe_paths"),
         "prototype_cut_index": state.get("prototype_cut_index"),
     }
-    approved = interrupt(payload)
+    approved = parse_gate_resume(interrupt(payload))
     if not approved:
         return {
             "cheap_stage_approved": False,
@@ -121,9 +122,31 @@ def paid_generation_node(
     )
 
     cut_paths: list[str] = list(state.get("cut_video_paths") or [])
+    keyframe_paths = list(state.get("keyframe_paths") or [])
+
+    def _run_paid(
+        *,
+        cache_key: str,
+        cost: float,
+        label: str,
+        produce: Any,
+    ) -> str:
+        cached = cache.get(cache_key)
+        if cached:
+            return str(cached)
+        budget.ensure_can_charge(cost, label=label)
+        try:
+            artifact_path = produce()
+        except AmbiguousPaidAPIError:
+            raise
+        rel = str(artifact_path.relative_to(root))
+        cache.put_completed(cache_key, rel)
+        budget.charge(cost, label=label)
+        return rel
+
     try:
         for cut in manifest.cuts:
-            ref_hash = f"keyframe_{cut.cut_index}"
+            ref_hash = keyframe_reference_hash(root, keyframe_paths, cut.cut_index)
             key = cache.paid_key(
                 operation="buzzy_i2v",
                 model="buzzy-ai-i2v",
@@ -131,21 +154,20 @@ def paid_generation_node(
                 reference_hash=ref_hash,
                 params={"timing_sec": cut.timing_sec, "cut_index": cut.cut_index},
             )
-            cached = cache.get(key)
-            if cached:
-                rel = str(cached)
-                if rel not in cut_paths:
-                    cut_paths.append(rel)
-                continue
             try:
-                path = ex.i2v.generate_clip(cut, artifact_dir=root, reference_hash=ref_hash)
-                budget.charge(ex.i2v.credit_cost(), label=f"i2v cut {cut.cut_index}")
+                rel = _run_paid(
+                    cache_key=key,
+                    cost=ex.i2v.credit_cost(),
+                    label=f"i2v cut {cut.cut_index}",
+                    produce=lambda cut=cut, ref_hash=ref_hash: ex.i2v.generate_clip(
+                        cut, artifact_dir=root, reference_hash=ref_hash
+                    ),
+                )
             except AmbiguousPaidAPIError:
                 budget.record_retry(f"cut_{cut.cut_index}")
                 raise
-            rel = str(path.relative_to(root))
-            cache.put(key, rel)
-            cut_paths.append(rel)
+            if rel not in cut_paths:
+                cut_paths.append(rel)
 
         voice_key = cache.paid_key(
             operation="elevenlabs_tts",
@@ -154,18 +176,16 @@ def paid_generation_node(
             reference_hash=manifest.single_voice_id,
             params={"voice_id": manifest.single_voice_id},
         )
-        voice_cached = cache.get(voice_key)
-        if voice_cached:
-            voice_rel = str(voice_cached)
-        else:
-            voice_path = ex.voice.synthesize(
+        voice_rel = _run_paid(
+            cache_key=voice_key,
+            cost=ex.voice.credit_cost(),
+            label="voice",
+            produce=lambda: ex.voice.synthesize(
                 manifest.expected_spoken_lines,
                 voice_id=manifest.single_voice_id,
                 artifact_dir=root,
-            )
-            budget.charge(ex.voice.credit_cost(), label="voice")
-            voice_rel = str(voice_path.relative_to(root))
-            cache.put(voice_key, voice_rel)
+            ),
+        )
 
         render_key = cache.paid_key(
             operation="remotion_render",
@@ -174,19 +194,17 @@ def paid_generation_node(
             reference_hash=voice_rel,
             params={"cuts": cut_paths},
         )
-        render_cached = cache.get(render_key)
-        if render_cached:
-            render_rel = str(render_cached)
-        else:
-            render_path = ex.remotion.render(
+        render_rel = _run_paid(
+            cache_key=render_key,
+            cost=ex.remotion.credit_cost(),
+            label="remotion",
+            produce=lambda: ex.remotion.render(
                 manifest=manifest,
                 cut_paths=[root / p for p in cut_paths],
                 audio_path=root / voice_rel,
                 artifact_dir=root,
-            )
-            budget.charge(ex.remotion.credit_cost(), label="remotion")
-            render_rel = str(render_path.relative_to(root))
-            cache.put(render_key, render_rel)
+            ),
+        )
     except BudgetExceededError as exc:
         return {
             "credits_spent": budget.credits_spent,
@@ -238,6 +256,8 @@ def post_render_qa_node(
         mp4,
         manifest=state.get("production_manifest") or {},
         expected_lines=(state.get("production_manifest") or {}).get("expected_spoken_lines") or [],
+        artifact_dir=root,
+        keyframe_paths=list(state.get("keyframe_paths") or []),
     )
     if errors:
         return {
@@ -258,12 +278,14 @@ def post_render_qa_node(
 def publish_go_approval_node(state: ProductionState) -> dict[str, Any]:
     """Gate 4 human publish GO — interrupt only, never auto-publish."""
     node = "publish_go_approval_node"
-    go = interrupt(
-        {
-            "gate": "publish_go",
-            "rendered_mp4_path": state.get("rendered_mp4_path"),
-            "qa_passed": state.get("qa_passed"),
-        }
+    go = parse_gate_resume(
+        interrupt(
+            {
+                "gate": "publish_go",
+                "rendered_mp4_path": state.get("rendered_mp4_path"),
+                "qa_passed": state.get("qa_passed"),
+            }
+        )
     )
     if not go:
         return {

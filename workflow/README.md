@@ -221,7 +221,7 @@ python -m workflow.production --draft-json draft.json --brief workflow/templates
   --artifact-dir artifacts/w53-01 --checkpoint-db checkpoints.sqlite --thread-id w53-prod --resume true
 ```
 
-`--resume` は `interrupt()` 再開用（`Command(resume=…)`）。課金 API は executor 注入で差し替え可能。`pytest` は fake executor のみでオフライン。
+`--checkpoint-db` は Gate 2/4 の `interrupt()` 再開に必須。`--resume` / `--production-resume` は `Command(resume=…)` 用（`true` または `{"approved":true}`; `{"approved":false}` は却下）。課金 API は executor 注入で差し替え可能。`pytest` は fake executor のみでオフライン。
 
 ## ドメインを差し替える
 

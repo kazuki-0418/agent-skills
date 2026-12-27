@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -11,6 +11,14 @@ from ..domains.canpitch_reel import CanpitchReelScriptDraft
 from .manifest import CutI2VSpec, ProductionManifest
 
 _DEFAULT_SPEC = Path(__file__).resolve().parent.parent / "specs" / "05-reel-production-specs.md"
+
+_SPEC_ANCHORS: tuple[str, ...] = (
+    "静止画の切り替え",
+    "Buzzy AI",
+    "1 カットだけ試作",
+    "0.5 秒地点にビデオ通話",
+    "1080×1920",
+)
 
 # Static-image / slideshow-only directions (hard reject per spec §3).
 _STATIC_SLIDESHOW_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
@@ -28,9 +36,25 @@ _STATIC_SLIDESHOW_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     )
 )
 
+_PICTURE_DRAMA_HINT = re.compile(r"絵の劇|picture[_\s-]?drama|inner_voice", re.IGNORECASE)
+
+_LIGHTWEIGHT_ONLY = re.compile(
+    r"軽量(?:ビジュアル|演出|アニメーション)のみ|lightweight.*only|静止.*文字のみ|文字だけ",
+    re.IGNORECASE,
+)
+
+# Source copy must declare character acting / I2V intent (auto-generated prompts do not count).
+_AFFIRMATIVE_I2V_ACTING = re.compile(
+    r"I2V|画像からの動画|Buzzy|演技|視線|肩|首|動き|表情|acting|motion|continuous motion|見せる|"
+    r"頭の動き|視線の動き|肩の動き",
+    re.IGNORECASE,
+)
+
 _KNOWN_FORMATS = frozenset({"inner_voice_picture_drama", "solo_pov", "two_person_dialogue"})
 
 _DEFAULT_VOICE_ID = "production-default-voice"
+
+_SAFE_ZONE_SAMPLE_SECONDS = ("0.0", "1.0", "3.0")
 
 
 def default_spec_path() -> Path:
@@ -39,12 +63,22 @@ def default_spec_path() -> Path:
 
 def load_spec_text(spec_path: Path | None = None) -> str:
     path = spec_path or _DEFAULT_SPEC
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    missing = [anchor for anchor in _SPEC_ANCHORS if anchor not in text]
+    if missing:
+        raise ValueError(
+            f"production spec {path} is missing canonical anchors: {', '.join(missing)}"
+        )
+    return text
 
 
 def _visual_text(beat: Mapping[str, Any]) -> str:
     parts = [str(beat.get("visual_emotion_reason", "")), str(beat.get("on_screen_text", ""))]
     return " ".join(parts)
+
+
+def _source_declares_i2v_acting(text: str) -> bool:
+    return bool(_AFFIRMATIVE_I2V_ACTING.search(text))
 
 
 def _mentions_static_slideshow(draft: Mapping[str, Any]) -> list[str]:
@@ -62,6 +96,33 @@ def _mentions_static_slideshow(draft: Mapping[str, Any]) -> list[str]:
         if pattern.search(str(brief)):
             hits.append("pre_production_brief.format_constraint matches static-slideshow pattern")
     return hits
+
+
+def _missing_affirmative_i2v_direction(draft: Mapping[str, Any], brief: Mapping[str, Any] | None) -> list[str]:
+    """Reject picture-drama / lightweight framing without explicit character-motion / I2V acting in source copy."""
+    errors: list[str] = []
+    fmt = str(draft.get("format_type", ""))
+    constraint = str((brief or {}).get("format_constraint", ""))
+    picture_drama = fmt == "inner_voice_picture_drama" or bool(_PICTURE_DRAMA_HINT.search(constraint))
+
+    for index, beat in enumerate(draft.get("beats") or []):
+        blob = _visual_text(beat)
+        if _LIGHTWEIGHT_ONLY.search(blob):
+            errors.append(f"beats.{index}.visual_emotion_reason: still-only/lightweight direction without I2V acting")
+            continue
+        if not _source_declares_i2v_acting(blob):
+            errors.append(
+                f"beats.{index}.visual_emotion_reason: missing explicit character-motion / I2V acting "
+                "(required Buzzy AI acting clip per spec §3)"
+            )
+
+    if picture_drama and not _source_declares_i2v_acting(constraint):
+        if not any(_source_declares_i2v_acting(_visual_text(b)) for b in draft.get("beats") or []):
+            errors.append(
+                "pre_production_brief.format_constraint: picture-drama framing without explicit I2V acting "
+                "requirements in brief or beats"
+            )
+    return errors
 
 
 def _needs_prototype(draft: Mapping[str, Any], brief: Mapping[str, Any] | None) -> bool:
@@ -99,18 +160,26 @@ def validate_and_build_manifest(
 ) -> tuple[ProductionManifest | None, list[str]]:
     """Return (manifest, errors). On errors, manifest is None."""
     errors: list[str] = []
-    _ = load_spec_text(spec_path)  # ensure canonical spec is present on disk
+    try:
+        load_spec_text(spec_path)
+    except (OSError, ValueError) as exc:
+        errors.append(f"production spec invalid: {exc}")
+        return None, errors
 
     enriched = dict(draft)
     if pre_production_brief:
         enriched["_brief_format_constraint"] = pre_production_brief.get("format_constraint", "")
 
     errors.extend(_mentions_static_slideshow(enriched))
+    errors.extend(_missing_affirmative_i2v_direction(enriched, pre_production_brief))
 
     try:
         script = CanpitchReelScriptDraft.model_validate(draft)
     except Exception as exc:  # pydantic ValidationError
         errors.append(f"draft fails CanpitchReelScriptDraft schema: {exc}")
+        return None, errors
+
+    if errors:
         return None, errors
 
     require_join = spec_profile == "w53_plus"
@@ -121,8 +190,6 @@ def validate_and_build_manifest(
     spoken_lines: list[str] = [script.hook_line]
     for index, beat in enumerate(script.beats):
         prompt, motion = _build_i2v_prompt(beat.model_dump(), cut_index=index)
-        if not prompt.strip() or "subtle continuous motion" not in prompt:
-            errors.append(f"beats.{index}: missing I2V motion spec")
         cuts.append(
             CutI2VSpec(
                 cut_index=index,
@@ -140,8 +207,6 @@ def validate_and_build_manifest(
 
     if needs_proto and not cuts:
         errors.append("requires_one_cut_prototype but no beats")
-
-    if errors:
         return None, errors
 
     manifest = ProductionManifest(
@@ -154,3 +219,7 @@ def validate_and_build_manifest(
         expected_spoken_lines=spoken_lines,
     )
     return manifest, []
+
+
+def safe_zone_sample_seconds() -> tuple[str, ...]:
+    return _SAFE_ZONE_SAMPLE_SECONDS

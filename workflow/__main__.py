@@ -83,10 +83,17 @@ def main(argv: list[str] | None = None) -> int:
         default="w53_plus",
         help="production spec profile for W53+ join SFX rules (with --production)",
     )
+    parser.add_argument(
+        "--production-resume",
+        metavar="JSON",
+        help='resume production interrupt(), e.g. true or {"approved":true} (with --production)',
+    )
     args = parser.parse_args(argv)
     domain = get_domain(args.domain)
     if args.production and args.domain != "canpitch_reel":
         parser.error("--production is only supported with --domain canpitch_reel")
+    if args.production and not args.checkpoint_db:
+        parser.error("--production requires --checkpoint-db for Gate 2/4 interrupt() resume")
     brief: dict | None = None
     if args.brief:
         if domain.brief_model is None:
@@ -130,6 +137,15 @@ def main(argv: list[str] | None = None) -> int:
 
         run_config = {"configurable": {"thread_id": args.thread_id or str(uuid4())}}
     production_result: dict[str, Any] | None = None
+    production_exit: int | None = None
+    prod_resume: Any | None = None
+    if args.production_resume is not None:
+        from .production.cli_support import parse_resume_arg
+
+        try:
+            prod_resume = parse_resume_arg(args.production_resume)
+        except ValueError as exc:
+            parser.error(str(exc))
     try:
         with checkpointer_cm as checkpointer:
             if checkpointer is not None:
@@ -160,15 +176,18 @@ def main(argv: list[str] | None = None) -> int:
                     if final.values:
                         state = dict(final.values)
 
-            if (
-                args.production
-                and state.get("outcome") == "PASS"
-                and state.get("draft")
-                and not state.get("needs_human_review")
-            ):
+            should_run_production = args.production and state.get("draft") and (
+                prod_resume is not None
+                or (
+                    state.get("outcome") == "PASS"
+                    and not state.get("needs_human_review")
+                )
+            )
+            if should_run_production:
                 from .production import build_production_graph, initial_production_state
+                from .production.runner import exit_code_for_state, run_production_graph
 
-                prod_state = initial_production_state(
+                prod_fresh = initial_production_state(
                     draft=state["draft"],
                     artifact_dir=args.production_artifact_dir,
                     pre_production_brief=state.get("pre_production_brief"),
@@ -183,35 +202,23 @@ def main(argv: list[str] | None = None) -> int:
                         }
                     }
                 prod_graph = build_production_graph(checkpointer=checkpointer)
-                prod_input: Any = prod_state
-                if prod_thread and checkpointer is not None:
-                    snap = prod_graph.get_state(prod_thread)
-                    if snap.values:
-                        prod_state = dict(snap.values)
-                    if snap.next:
-                        prod_input = None
-                if prod_input is not None:
-                    for update in prod_graph.stream(
-                        prod_input, stream_mode="updates", config=prod_thread or None
-                    ):
-                        for node, change in update.items():
-                            if change.get("history"):
-                                print(
-                                    f"[production:{node}] {change['history'][-1]['detail']}",
-                                    file=sys.stderr,
-                                )
-                            prod_state.update(change)
-                if prod_thread and checkpointer is not None:
-                    final_prod = prod_graph.get_state(prod_thread)
-                    if final_prod.values:
-                        prod_state = dict(final_prod.values)
+                prod_state, prod_waiting = run_production_graph(
+                    prod_graph,
+                    fresh_state=prod_fresh,
+                    run_config=prod_thread,
+                    resume_value=prod_resume,
+                )
                 production_result = {
                     "outcome": prod_state.get("outcome"),
                     "production_manifest": prod_state.get("production_manifest"),
                     "rendered_mp4_path": prod_state.get("rendered_mp4_path"),
                     "qa_errors": prod_state.get("qa_errors"),
                     "gate1_errors": prod_state.get("gate1_errors"),
+                    "waiting_on_interrupt": prod_waiting,
                 }
+                production_exit = exit_code_for_state(
+                    outcome=prod_state.get("outcome"), waiting=prod_waiting
+                )
     except (CriticError, ResearchError) as exc:  # Claude CLI failures in research and generation
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -233,11 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     if production_result is not None:
         output["production"] = production_result
     print(json.dumps(output, ensure_ascii=False, indent=2))
-    prod_outcome = (production_result or {}).get("outcome")
-    if production_result is not None and prod_outcome not in (None, "PASS"):
-        if prod_outcome in ("AWAITING_CHEAP_APPROVAL", "AWAITING_PUBLISH_GO"):
-            return 0
-        return 1
+    if production_exit is not None:
+        return production_exit
     return 1 if state["needs_human_review"] else 0
 
 

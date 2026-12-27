@@ -9,11 +9,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from langgraph.types import Command
-
 from ..checkpointing import open_sqlite_checkpointer
 from ..domains.canpitch_reel_brief import load_brief_file
+from .cli_support import parse_resume_arg
 from .graph import build_production_graph
+from .runner import exit_code_for_state, run_production_graph
 from .state import initial_production_state
 
 
@@ -49,7 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--checkpoint-db",
         metavar="PATH",
-        help="SQLite path for LangGraph checkpoints (resume with the same --thread-id)",
+        required=True,
+        help="SQLite path for LangGraph checkpoints (required for interrupt resume)",
     )
     parser.add_argument("--thread-id", help="LangGraph thread id (default: new uuid per run)")
     parser.add_argument(
@@ -82,56 +83,31 @@ def main(argv: list[str] | None = None) -> int:
         per_cut_retry_limit=args.per_cut_retry_limit,
     )
 
-    checkpointer_cm: contextlib.AbstractContextManager[Any] = contextlib.nullcontext(None)
-    if args.checkpoint_db:
-        try:
-            checkpointer_cm = open_sqlite_checkpointer(args.checkpoint_db)
-        except (OSError, RuntimeError) as exc:
-            parser.error(str(exc))
+    try:
+        checkpointer_cm = open_sqlite_checkpointer(args.checkpoint_db)
+    except (OSError, RuntimeError) as exc:
+        parser.error(str(exc))
 
-    run_config: dict[str, Any] | None = None
-    if args.checkpoint_db or args.thread_id:
-        from uuid import uuid4
+    from uuid import uuid4
 
-        run_config = {"configurable": {"thread_id": args.thread_id or str(uuid4())}}
+    run_config: dict[str, Any] = {"configurable": {"thread_id": args.thread_id or str(uuid4())}}
 
-    resume_val: Any = None
+    resume_val: Any | None = None
     if args.resume is not None:
         try:
-            resume_val = json.loads(args.resume)
-        except json.JSONDecodeError:
-            if args.resume.lower() in ("true", "yes", "1"):
-                resume_val = True
-            elif args.resume.lower() in ("false", "no", "0"):
-                resume_val = False
-            else:
-                parser.error("--resume must be JSON or true/false")
+            resume_val = parse_resume_arg(args.resume)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     try:
         with checkpointer_cm as checkpointer:
             graph = build_production_graph(checkpointer=checkpointer)
-            run_input: Any = state
-            if run_config and checkpointer is not None:
-                snapshot = graph.get_state(run_config)
-                if snapshot.values:
-                    state = dict(snapshot.values)
-                if snapshot.next and resume_val is not None:
-                    run_input = Command(resume=resume_val)
-                elif snapshot.next:
-                    run_input = None
-                elif snapshot.values and not snapshot.next:
-                    run_input = None
-
-            if run_input is not None:
-                for update in graph.stream(run_input, stream_mode="updates", config=run_config or None):
-                    for node, change in update.items():
-                        if "history" in change and change["history"]:
-                            print(f"[{node}] {change['history'][-1]['detail']}", file=sys.stderr)
-                        state.update(change)
-            if run_config and checkpointer is not None:
-                final = graph.get_state(run_config)
-                if final.values:
-                    state = dict(final.values)
+            state, waiting = run_production_graph(
+                graph,
+                fresh_state=state,
+                run_config=run_config,
+                resume_value=resume_val,
+            )
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -147,11 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         "history",
     )
     print(json.dumps({key: state.get(key) for key in keys}, ensure_ascii=False, indent=2))
-    outcome = state.get("outcome")
-    snap_interrupt = isinstance(state, dict) and "__interrupt__" in state
-    if snap_interrupt:
-        return 0
-    return 0 if outcome == "PASS" else 1
+    return exit_code_for_state(outcome=state.get("outcome"), waiting=waiting)
 
 
 if __name__ == "__main__":

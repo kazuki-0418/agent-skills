@@ -66,10 +66,19 @@ class ProductionExecutors:
 class FakeKeyframePreparer:
     def prepare_keyframes(self, manifest: ProductionManifest, artifact_dir: Path) -> list[Path]:
         paths: list[Path] = []
+        samples = {"0.0": True, "1.0": True, "3.0": True}
         for cut in manifest.cuts:
             path = artifact_dir / f"keyframe_cut_{cut.cut_index}.json"
             path.write_text(
-                '{"kind":"keyframe","cut":%d,"safe_zone_ok":true}' % cut.cut_index,
+                __import__("json").dumps(
+                    {
+                        "kind": "keyframe",
+                        "cut": cut.cut_index,
+                        "safe_zone_ok": True,
+                        "safe_zone_samples": samples,
+                    },
+                    ensure_ascii=False,
+                ),
                 encoding="utf-8",
             )
             paths.append(path)
