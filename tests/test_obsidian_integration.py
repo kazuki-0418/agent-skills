@@ -456,6 +456,18 @@ def test_mistakes_guardrails_load_even_when_topic_scores_low_relevance(vault):
     assert "wiki/unrelated.md" not in paths
 
 
+def test_mistakes_guardrails_survive_tight_budget_behind_failure_logs(vault):
+    topic = "英語会議でYesと言ってしまった主人公の心の声リール"
+    put(vault, "mistakes/aaa-failure-log.md", f"---\ntopic: {TASK}\n---\n" + ("failure " * 200))
+    put(
+        vault,
+        "mistakes/canpitch-reel-guardrails.md",
+        "---\ntopic: canpitch_reel\n---\nGuardrail: no live meeting practice offers.\n",
+    )
+    paths = [note["path"] for note in VaultReader(vault, max_chars=80).load_context(topic)]
+    assert "mistakes/canpitch-reel-guardrails.md" in paths
+
+
 def test_failure_log_is_context_for_the_next_run_but_never_evidence(vault):
     first, _ = run(vault=vault, reviews=(ESCALATE,))
     second, fakes = run(vault=vault)
