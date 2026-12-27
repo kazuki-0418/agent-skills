@@ -92,7 +92,7 @@ def production_obsidian_write_node(
             warnings.append(msg)
             details.append(msg)
 
-    if writer and state.get("outcome") == "PASS" and state.get("publish_go"):
+    if writer and state.get("outcome") == "PASS" and state.get("publish_go") and not state.get("winner_log"):
         try:
             gate4_path = log_winning_recipe_to_vault(state, writer, gate=4, thread_id=thread_id)
             update["winner_log"] = gate4_path

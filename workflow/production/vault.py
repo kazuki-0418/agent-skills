@@ -20,6 +20,8 @@ from .learning import (
 )
 from .state import ProductionFailure, ProductionState
 
+_CONTEXT_TRIM_SUFFIX = "\n…[trimmed]"
+
 
 def production_topic(state: ProductionState) -> str:
     draft = state.get("draft") or {}
@@ -85,16 +87,65 @@ def log_production_failures_to_vault(
     return writer.log_failure(title, meta, body)
 
 
+def _context_priority(note: dict[str, str]) -> tuple[int, str]:
+    kind = note.get("kind") or ""
+    if kind == "production_memory_index":
+        return (0, note.get("path", ""))
+    if kind == "winners":
+        return (1, note.get("path", ""))
+    if kind == "agents":
+        return (2, note.get("path", ""))
+    if kind == "playbooks":
+        return (3, note.get("path", ""))
+    if kind == "wiki":
+        return (4, note.get("path", ""))
+    if kind == "mistakes":
+        return (5, note.get("path", ""))
+    return (6, note.get("path", ""))
+
+
+def trim_vault_context_to_budget(notes: list[dict[str, str]], max_chars: int) -> list[dict[str, str]]:
+    """Keep high-priority notes (distilled index, winners) and trim/drop lower-priority items."""
+    if max_chars < 1:
+        return []
+    working = [dict(note) for note in sorted(notes, key=_context_priority)]
+
+    def total_chars() -> int:
+        return sum(len(note.get("content", "")) for note in working)
+
+    while working and total_chars() > max_chars:
+        low = working[-1]
+        content = low.get("content", "")
+        overflow = total_chars() - max_chars
+        if len(content) > overflow + 40:
+            new_len = len(content) - overflow
+            low["content"] = content[: max(0, new_len - len(_CONTEXT_TRIM_SUFFIX))] + _CONTEXT_TRIM_SUFFIX
+        else:
+            working.pop()
+    return working
+
+
 def load_production_vault_context(
     vault_root: Path,
     reader: VaultReader,
     topic: str,
 ) -> list[dict[str, str]]:
-    """mistakes/ via reader plus distilled index and recent winners/."""
-    base: list[dict[str, str]] = list(reader.load_context(topic, []))
-    base.extend(load_distilled_memory_context(vault_root))
-    base.extend(load_winners_context(vault_root, topic))
-    return base
+    """mistakes/ via reader plus distilled memory index and recent winners/, capped at ``reader.max_chars``."""
+    max_chars = reader.max_chars
+    index_budget = min(4_000, max(500, max_chars // 5))
+    winners_budget = min(6_000, max(500, max_chars // 4))
+
+    prioritized: list[dict[str, str]] = []
+    prioritized.extend(load_distilled_memory_context(vault_root, max_chars=index_budget))
+    prioritized.extend(load_winners_context(vault_root, topic, limit=3, max_chars=winners_budget))
+
+    reserved = sum(len(note.get("content", "")) for note in prioritized)
+    base_budget = max(1, max_chars - reserved)
+    narrowed = VaultReader(reader.root, max_chars=base_budget)
+    base = list(narrowed.load_context(topic, []))
+
+    merged = trim_vault_context_to_budget([*prioritized, *base], max_chars)
+    return merged
 
 
 def log_winning_recipe_to_vault(

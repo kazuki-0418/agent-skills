@@ -10,7 +10,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from .cli_support import keyframe_reference_hash
+from .learning_schemas import PostPublishMetrics, ProductionTagsRecord, normalize_skip_rate
 from .state import ProductionState
 
 HookHoldDiagnosis = Literal["low_hook", "high_hook_low_hold", "winner", "inconclusive"]
@@ -23,7 +26,8 @@ HOLD_RATIO_WEAK = 0.40
 _I2V_MODEL = "buzzy-ai-i2v"
 _DEFAULT_VOICE_SPEED = 1.0
 
-PROTECTED_SPEC_PATHS = frozenset({"playbooks", "05-reel-production-specs.md"})
+PROTECTED_PLAYBOOKS_DIR = "playbooks"
+PROTECTED_SPEC_FILENAME = "05-reel-production-specs.md"
 
 
 def _path_inside_vault(vault_root: Path, path: Path) -> bool:
@@ -130,7 +134,7 @@ def build_production_tags(
     brief = state.get("pre_production_brief")
     manifest = state.get("production_manifest") or {}
     duration = _duration_from_state(state)
-    return {
+    raw = {
         "run_id": state.get("run_id"),
         "thread_id": thread_id or state.get("thread_id"),
         "week_id": _iso_week_id(draft, brief),
@@ -144,6 +148,21 @@ def build_production_tags(
         "outcome": state.get("outcome"),
         "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    return validate_production_tags(raw)
+
+
+def validate_production_tags(tags: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        return ProductionTagsRecord.model_validate(tags).model_dump()
+    except ValidationError as exc:
+        raise ValueError(f"invalid production_tags: {exc}") from exc
+
+
+def parse_post_publish_metrics(raw: Mapping[str, Any]) -> PostPublishMetrics:
+    try:
+        return PostPublishMetrics.model_validate(raw)
+    except ValidationError as exc:
+        raise ValueError(f"invalid metrics fields: {exc}") from exc
 
 
 def production_tags_markdown(tags: Mapping[str, Any]) -> str:
@@ -269,19 +288,24 @@ def compose_winning_recipe(
 
 def diagnose_hook_vs_hold(
     tags: Mapping[str, Any],
-    metrics: Mapping[str, Any],
+    metrics: Mapping[str, Any] | PostPublishMetrics,
 ) -> HookHoldDiagnosis:
-    views = int(metrics.get("views") or 0)
+    if isinstance(metrics, PostPublishMetrics):
+        views = metrics.views
+        skip_f = metrics.skip_rate_fraction()
+        avg_watch = metrics.avg_watch_sec
+        duration = metrics.duration_sec or tags.get("duration_sec")
+    else:
+        try:
+            parsed = parse_post_publish_metrics(metrics)
+        except ValueError:
+            return "inconclusive"
+        views = parsed.views
+        skip_f = parsed.skip_rate_fraction()
+        avg_watch = parsed.avg_watch_sec
+        duration = parsed.duration_sec or tags.get("duration_sec")
     if views < VIEWS_INCONCLUSIVE_THRESHOLD:
         return "inconclusive"
-    skip = metrics.get("skip_rate")
-    if skip is None:
-        return "inconclusive"
-    skip_f = float(skip)
-    if skip_f > 1.0:
-        skip_f = skip_f / 100.0
-    avg_watch = metrics.get("avg_watch_sec")
-    duration = metrics.get("duration_sec") or tags.get("duration_sec")
     if skip_f <= SKIP_WINNER_MAX and views >= VIEWS_INCONCLUSIVE_THRESHOLD:
         return "winner"
     if skip_f >= SKIP_LOW_HOOK_MIN:
@@ -324,32 +348,50 @@ def join_metrics_with_tags(
     *,
     vault_root: Path,
     run_id: str | None = None,
+    allow_latest_fallback: bool = False,
 ) -> dict[str, Any]:
-    metrics_raw = metrics_path.read_text(encoding="utf-8")
-    metrics = json.loads(metrics_raw)
-    if not isinstance(metrics, dict):
+    try:
+        metrics_raw = metrics_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise FileNotFoundError(f"metrics file not found: {metrics_path}") from exc
+    try:
+        raw_metrics = json.loads(metrics_raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid metrics JSON: {exc}") from exc
+    if not isinstance(raw_metrics, dict):
         raise ValueError("metrics JSON must be an object")
+    metrics = parse_post_publish_metrics(raw_metrics)
+    metrics_dict = metrics.model_dump()
+
     tag_dir = vault_root / "state" / "production-tags"
     if not tag_dir.is_dir():
         raise FileNotFoundError(f"no production-tags in {vault_root}")
-    key = str(run_id or metrics.get("run_id") or "").strip()
+    key = str(run_id or metrics.run_id or "").strip()
     if not key:
         raise ValueError("run_id required in metrics JSON or --run-id")
     tags: dict[str, Any] | None = None
-    for path in sorted(tag_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    sorted_tag_paths = sorted(tag_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in sorted_tag_paths:
         data = _load_production_tags_file(path)
         if data and data.get("run_id") == key:
             tags = data
             break
+    if tags is None and allow_latest_fallback:
+        for path in sorted_tag_paths:
+            data = _load_production_tags_file(path)
+            if data:
+                tags = data
+                break
     if tags is None:
         raise FileNotFoundError(f"no production_tags record for run_id {key!r}")
 
+    tags = validate_production_tags(tags)
     diagnosis = diagnose_hook_vs_hold(tags, metrics)
     record = {
         "run_id": tags.get("run_id"),
         "thread_id": tags.get("thread_id"),
         "tags": tags,
-        "metrics": dict(metrics),
+        "metrics": metrics_dict,
         "hook_hold_diagnosis": diagnosis,
         "joined_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -359,26 +401,50 @@ def join_metrics_with_tags(
     out_path = out_dir / f"{stem}.json"
     out_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     snippet_path = out_dir / f"{stem}-ledger-snippet.md"
-    snippet_path.write_text(learning_ledger_snippet(tags=tags, metrics=metrics, diagnosis=diagnosis), encoding="utf-8")
+    snippet_path.write_text(
+        learning_ledger_snippet(tags=tags, metrics=metrics_dict, diagnosis=diagnosis),
+        encoding="utf-8",
+    )
     record["join_path"] = str(out_path.relative_to(vault_root))
     record["ledger_snippet_path"] = str(snippet_path.relative_to(vault_root))
-    record["ledger_snippet"] = learning_ledger_snippet(tags=tags, metrics=metrics, diagnosis=diagnosis)
+    record["ledger_snippet"] = learning_ledger_snippet(tags=tags, metrics=metrics_dict, diagnosis=diagnosis)
     return record
 
 
 def _read_vault_notes(folder: Path, limit: int = 50) -> list[tuple[str, str]]:
     if not folder.is_dir():
         return []
-    items: list[tuple[float, str, str]] = []
-    for path in sorted(folder.glob("*.md")):
+    dated: list[tuple[float, str]] = []
+    for path in folder.glob("*.md"):
         try:
-            text = path.read_text(encoding="utf-8")
-            mtime = path.stat().st_mtime
+            dated.append((path.stat().st_mtime, path.name))
         except OSError:
             continue
-        items.append((mtime, path.name, text))
-    items.sort(key=lambda t: t[0], reverse=True)
-    return [(name, text) for _, name, text in items[:limit]]
+    dated.sort(key=lambda item: item[0], reverse=True)
+    out: list[tuple[str, str]] = []
+    for _, name in dated[:limit]:
+        text = _safe_read_utf8(folder / name)
+        if text is not None:
+            out.append((name, text))
+    return out
+
+
+def _read_metrics_join_files(joins_dir: Path, limit: int = 50) -> list[tuple[str, str]]:
+    if not joins_dir.is_dir():
+        return []
+    dated: list[tuple[float, Path]] = []
+    for path in joins_dir.glob("*.json"):
+        try:
+            dated.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    dated.sort(key=lambda item: item[0], reverse=True)
+    out: list[tuple[str, str]] = []
+    for _, path in dated[:limit]:
+        text = _safe_read_utf8(path)
+        if text is not None:
+            out.append((path.name, text))
+    return out
 
 
 def _failure_themes(text: str) -> list[str]:
@@ -412,14 +478,7 @@ def consolidate_production_memory(vault_root: Path) -> dict[str, str]:
 
     mistakes = _read_vault_notes(vault_root / "mistakes")
     winners = _read_vault_notes(vault_root / "winners")
-    joins_dir = vault_root / "state" / "metrics-joins"
-    joins: list[tuple[str, str]] = []
-    if joins_dir.is_dir():
-        for path in sorted(joins_dir.glob("*.json")):
-            try:
-                joins.append((path.name, path.read_text(encoding="utf-8")))
-            except OSError:
-                continue
+    joins = _read_metrics_join_files(vault_root / "state" / "metrics-joins", limit=50)
 
     fail_counter: Counter[str] = Counter()
     for name, text in mistakes:
@@ -507,10 +566,10 @@ def consolidate_production_memory(vault_root: Path) -> dict[str, str]:
 def _snapshot_protected_paths(vault_root: Path) -> dict[Path, str]:
     """Contents of repo spec + vault playbooks/ before consolidation."""
     snapshot: dict[Path, str] = {}
-    spec_repo = Path(__file__).resolve().parent.parent / "specs" / "05-reel-production-specs.md"
-    if spec_repo.is_file():
+    spec_repo = Path(__file__).resolve().parent.parent / "specs" / PROTECTED_SPEC_FILENAME
+    if spec_repo.is_file() and spec_repo.name == PROTECTED_SPEC_FILENAME:
         snapshot[spec_repo] = spec_repo.read_text(encoding="utf-8")
-    playbooks = vault_root / "playbooks"
+    playbooks = vault_root / PROTECTED_PLAYBOOKS_DIR
     if playbooks.is_dir():
         for path in sorted(playbooks.rglob("*")):
             if path.is_file():
@@ -548,30 +607,33 @@ def load_winners_context(vault_root: Path, topic: str, *, limit: int = 3, max_ch
     folder = vault_root / "winners"
     if not folder.is_dir():
         return []
-    notes: list[tuple[float, dict[str, str]]] = []
     topic_norm = topic.casefold()
+    by_mtime: list[tuple[float, Path]] = []
     for path in folder.glob("*.md"):
         if not _path_inside_vault(vault_root, path):
             continue
+        try:
+            by_mtime.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    by_mtime.sort(key=lambda item: item[0], reverse=True)
+    scored: list[tuple[float, dict[str, str]]] = []
+    for mtime, path in by_mtime[: max(limit * 10, limit)]:
         text = _safe_read_utf8(path)
         if text is None:
             continue
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
         rel = path.relative_to(vault_root).as_posix()
         relevance = 1.0 if topic_norm in text.casefold() else 0.5
-        notes.append((mtime * relevance, {"path": rel, "kind": "winners", "content": text}))
-    notes.sort(key=lambda item: item[0], reverse=True)
+        scored.append((mtime * relevance, {"path": rel, "kind": "winners", "content": text}))
+    scored.sort(key=lambda item: item[0], reverse=True)
     out: list[dict[str, str]] = []
     remaining = max_chars
-    for _, note in notes[:limit]:
+    for _, note in scored[:limit]:
         content = note["content"]
         if len(content) > remaining:
-            content = content[: remaining - 12] + "\n…[trimmed]"
+            content = content[: max(0, remaining - 12)] + "\n…[trimmed]"
         out.append({**note, "content": content})
-        remaining -= len(content)
+        remaining = max(0, remaining - len(content))
         if remaining <= 0:
             break
     return out

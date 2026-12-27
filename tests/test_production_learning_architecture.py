@@ -13,11 +13,13 @@ from langgraph.types import Command
 from conftest import CANPITCH_BRIEF, put
 from test_canpitch_reel_domain import REEL, reel_with
 from workflow.production import build_production_graph, initial_production_state
+from integrations.obsidian import VaultReader
 from workflow.production.learning import (
     consolidate_production_memory,
     diagnose_hook_vs_hold,
     join_metrics_with_tags,
 )
+from workflow.production.vault import load_production_vault_context
 from workflow.production.nodes import production_obsidian_write_node
 from workflow.production.spec_rules import validate_and_build_manifest
 
@@ -264,3 +266,114 @@ def test_consolidate_writes_index_and_never_touches_playbooks_or_specs(vault, tm
     assert spec_repo.read_text(encoding="utf-8") == spec_before
     time.sleep(0.05)
     assert playbook.stat().st_mtime == playbook_mtime
+
+
+def test_vault_context_total_chars_within_reader_budget(vault, tmp_path):
+    put(vault, "playbooks/huge.md", "# playbook\n" + ("x" * 30_000))
+    put(vault, "mistakes/small.md", "---\ntopic: t\n---\nsmall mistake\n")
+    (vault / "winners").mkdir(exist_ok=True)
+    (vault / "winners" / "w.md").write_text("---\n---\n# Gate 4 winner\n", encoding="utf-8")
+    (vault / "state").mkdir(exist_ok=True)
+    (vault / "state" / "production-memory-index.md").write_text("# index\n", encoding="utf-8")
+
+    reader = VaultReader(vault, max_chars=2_000)
+    ctx = load_production_vault_context(vault, reader, REEL["title"])
+    total = sum(len(n.get("content", "")) for n in ctx)
+    assert total <= reader.max_chars
+    assert any(n.get("kind") == "production_memory_index" for n in ctx)
+
+
+def test_diagnose_high_hook_low_hold():
+    tags = {"duration_sec": 20.0}
+    metrics = {"views": 150, "skip_rate": 0.65, "avg_watch_sec": 5, "saves": 0}
+    assert diagnose_hook_vs_hold(tags, metrics) == "high_hook_low_hold"
+
+
+def test_join_metrics_rejects_invalid_skip_rate(vault, tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps({"run_id": "x", "views": 10, "skip_rate": 150}), encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid metrics"):
+        join_metrics_with_tags(path, vault_root=vault)
+
+
+def test_join_metrics_malformed_json_raises(vault, tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid metrics JSON"):
+        join_metrics_with_tags(path, vault_root=vault)
+
+
+def test_join_metrics_no_fallback_without_opt_in(vault, tmp_path):
+    graph = _graph(vault)
+    first = _invoke_to_completion(graph, _prod_state(tmp_path), thread="a")
+    _invoke_to_completion(_graph(vault), _prod_state(tmp_path / "b"), thread="b")
+    metrics = {
+        "run_id": first["production_tags"]["run_id"],
+        "views": 120,
+        "skip_rate": 0.5,
+        "avg_watch_sec": 8,
+        "saves": 0,
+    }
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(metrics), encoding="utf-8")
+    wrong = {**metrics, "run_id": "deadbeef-dead-beef-dead-beefdeadbeef"}
+    path.write_text(json.dumps(wrong), encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        join_metrics_with_tags(path, vault_root=vault)
+
+
+def test_gate4_winner_write_idempotent_on_reentry(vault, tmp_path):
+    graph = _graph(vault)
+    result = _invoke_to_completion(graph, _prod_state(tmp_path), thread="gate4-idem")
+    state = {
+        **_prod_state(tmp_path),
+        **{k: result[k] for k in ("outcome", "publish_go", "cheap_stage_approved", "production_manifest", "winner_log", "gate2_winner_log", "draft")},
+        "winner_log": result["winner_log"],
+        "gate2_winner_log": result.get("gate2_winner_log"),
+    }
+    from integrations.obsidian import VaultWriter
+
+    before = len(list((vault / "winners").glob("*.md")))
+    production_obsidian_write_node(state, writer=VaultWriter(vault))
+    after = len(list((vault / "winners").glob("*.md")))
+    assert after == before
+
+
+def test_cli_join_metrics_exit_codes(vault, tmp_path):
+    from workflow.production.__main__ import main
+
+    graph = _graph(vault)
+    result = _invoke_to_completion(graph, _prod_state(tmp_path), thread="cli-join")
+    good = tmp_path / "good.json"
+    good.write_text(
+        json.dumps(
+            {
+                "run_id": result["production_tags"]["run_id"],
+                "views": 120,
+                "skip_rate": 0.55,
+                "avg_watch_sec": 8,
+                "saves": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["--join-metrics", str(good), "--vault", str(vault)]) == 0
+
+    bad = tmp_path / "broken.json"
+    bad.write_text("{", encoding="utf-8")
+    assert main(["--join-metrics", str(bad), "--vault", str(vault)]) == 2
+
+    missing = tmp_path / "missing.json"
+    missing.write_text(
+        json.dumps({"run_id": "00000000-0000-0000-0000-000000000000", "views": 1, "skip_rate": 0.5}),
+        encoding="utf-8",
+    )
+    assert main(["--join-metrics", str(missing), "--vault", str(vault)]) == 3
+
+
+def test_cli_consolidate_exit_zero(vault, tmp_path):
+    from workflow.production.__main__ import main
+
+    put(vault, "mistakes/a.md", "---\ntopic: x\n---\nfail\n")
+    assert main(["--consolidate", "--vault", str(vault)]) == 0
+    assert (vault / "state" / "production-memory-index.md").is_file()

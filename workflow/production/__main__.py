@@ -73,23 +73,40 @@ def _run_pipeline(argv: list[str] | None) -> int:
         help="offline distill of mistakes/, winners/, and metrics joins (requires --vault)",
     )
     parser.add_argument("--run-id", help="run_id for --join-metrics when metrics file omits it")
+    parser.add_argument(
+        "--allow-latest-tag-fallback",
+        action="store_true",
+        help="with --join-metrics only: if run_id does not match, use newest production_tags file",
+    )
     args = parser.parse_args(argv)
 
     if args.join_metrics:
         if not args.vault:
             parser.error("--join-metrics requires --vault")
-        record = join_metrics_with_tags(
-            Path(args.join_metrics),
-            vault_root=Path(args.vault),
-            run_id=args.run_id,
-        )
+        try:
+            record = join_metrics_with_tags(
+                Path(args.join_metrics),
+                vault_root=Path(args.vault),
+                run_id=args.run_id,
+                allow_latest_fallback=args.allow_latest_tag_fallback,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except FileNotFoundError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
         print(json.dumps(record, ensure_ascii=False, indent=2))
         return 0
 
     if args.consolidate:
         if not args.vault:
             parser.error("--consolidate requires --vault")
-        paths = consolidate_production_memory(Path(args.vault))
+        try:
+            paths = consolidate_production_memory(Path(args.vault))
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
         print(json.dumps(paths, ensure_ascii=False, indent=2))
         return 0
 
