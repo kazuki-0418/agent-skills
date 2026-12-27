@@ -383,8 +383,8 @@ class CanpitchReelScriptDraft(DraftModel):
         raise ValueError(message)
 
     @model_validator(mode="after")
-    def _reject_retry_generate_violations(self) -> CanpitchReelScriptDraft:
-        """Replaces the base forbidden-word check and runs every RETRY_GENERATE rule in one pass."""
+    def _reject_forbidden_words(self) -> CanpitchReelScriptDraft:
+        """Overrides ``DraftModel._reject_forbidden_words``; runs every RETRY_GENERATE rule in one pass."""
         if violations := _retry_generate_violations(self):
             raise ValueError("; ".join(violations))
         return self

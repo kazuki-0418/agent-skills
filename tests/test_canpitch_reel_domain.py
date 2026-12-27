@@ -621,10 +621,12 @@ def test_retry_generate_reports_all_mechanical_violations_at_once():
             {**REEL["beats"][0], "timing_sec": "3-6", "spoken_line": "canpitchで練習"},
             REEL["beats"][1],
         ],
+        title="AI面接練習アプリは使わない",
         caption_and_app_note="会議の練習ができます。ビジネス英語のスピーキング練習アプリ。",
         evidence=[voc],
     )
     messages = "; ".join(issue.message for issue in CANPITCH_REEL_SCRIPT.check_draft(draft))
+    assert "forbidden words found" in messages
     assert "hook_line:" in messages
     assert "closing_line: self-talk" in messages
     assert "beats.0.spoken_line: app name" in messages
