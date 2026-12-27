@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from integrations.obsidian import VaultError, VaultReader, VaultWriter
 
 from .audio_cues import produce_edit_spec_audio_cues
-from .fal_clip_urls import ensure_i2v_fal_url_sidecar
+from .fal_clip_urls import apply_i2v_fal_video_url_from_request, ensure_i2v_fal_url_sidecar
 from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard, FalBudgetExceededError
 from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache, normalized_hash
@@ -460,12 +460,7 @@ def paid_generation_node(
             except AmbiguousPaidAPIError:
                 budget.record_retry(f"cut_{cut.cut_index}")
                 raise
-            ensure_i2v_fal_url_sidecar(
-                cache,
-                write_key=job["write_key"],
-                clip_path=artifact_path,
-                fal_request=fal_request,
-            )
+            apply_i2v_fal_video_url_from_request(artifact_path, fal_request)
             rel = str(artifact_path.relative_to(root))
             return cut.cut_index, job["write_key"], rel
 

@@ -29,6 +29,7 @@ from workflow.production.editing_specs import (
     validate_retention_plan,
 )
 from workflow.production.fal_clip_urls import (
+    apply_i2v_fal_video_url_from_request,
     ensure_i2v_fal_url_sidecar,
     fal_video_url_cache_key,
     read_i2v_fal_video_url,
@@ -311,6 +312,27 @@ def test_produce_v2a_submits_and_places_on_timeline(tmp_path: Path):
     v2a_track = next(t for t in tracks if t["cue_id"] == "mirelo_v2a_cut_0")
     assert v2a_track["start_sec"] == pytest.approx(cut_timeline_start_sec(manifest, 0))
     assert read_i2v_fal_video_url(clip) == "https://cdn.example/cut0.mp4"
+
+
+def test_preexisting_sidecar_url_is_stored_in_idempotency_cache(tmp_path: Path):
+    cache = IdempotencyCache(tmp_path / "idem")
+    clip = tmp_path / "cut_0_i2v.mp4"
+    clip.write_bytes(b"clip")
+    write_i2v_fal_video_url(clip, "https://cdn.example/preexisting.mp4")
+    url = ensure_i2v_fal_url_sidecar(cache, write_key="wk-sidecar", clip_path=clip)
+    assert url == "https://cdn.example/preexisting.mp4"
+    assert cache.get(fal_video_url_cache_key("wk-sidecar")) == "https://cdn.example/preexisting.mp4"
+
+
+def test_fal_request_url_overrides_stale_sidecar(tmp_path: Path):
+    clip = tmp_path / "cut_0_i2v.mp4"
+    clip.write_bytes(b"v2")
+    write_i2v_fal_video_url(clip, "https://cdn.example/stale.mp4")
+    url = apply_i2v_fal_video_url_from_request(
+        clip, {"fal_video_url": "https://cdn.example/fresh.mp4"}
+    )
+    assert url == "https://cdn.example/fresh.mp4"
+    assert read_i2v_fal_video_url(clip) == "https://cdn.example/fresh.mp4"
 
 
 def test_ensure_i2v_sidecar_from_fal_request_and_cache(tmp_path: Path):

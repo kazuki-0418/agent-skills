@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -42,23 +43,26 @@ class IdempotencyCache:
         self._index: dict[str, Any] = {}
         if self._index_path.is_file():
             self._index = json.loads(self._index_path.read_text(encoding="utf-8"))
+        self._lock = threading.Lock()
 
     def get(self, key: str) -> Any | None:
-        return self._index.get(key)
+        with self._lock:
+            return self._index.get(key)
 
     def put_completed(self, key: str, value: Any) -> None:
         """Persist mapping to disk before budget charge (atomic replace)."""
-        self._index[key] = value
-        payload = json.dumps(self._index, ensure_ascii=False, indent=2)
-        tmp = self._index_path.with_suffix(".json.tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, self._index_path)
-        try:
-            fd = os.open(self._index_path, os.O_RDONLY)
-            os.fsync(fd)
-            os.close(fd)
-        except OSError:
-            pass
+        with self._lock:
+            self._index[key] = value
+            payload = json.dumps(self._index, ensure_ascii=False, indent=2)
+            tmp = self._index_path.with_suffix(".json.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self._index_path)
+            try:
+                fd = os.open(self._index_path, os.O_RDONLY)
+                os.fsync(fd)
+                os.close(fd)
+            except OSError:
+                pass
 
     def paid_key(self, *, operation: str, model: str, prompt: str, reference_hash: str, params: dict[str, Any]) -> str:
         return normalized_hash(

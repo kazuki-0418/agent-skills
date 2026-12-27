@@ -58,6 +58,18 @@ def extract_https_fal_video_url(payload: Mapping[str, Any] | None) -> str | None
     return None
 
 
+def apply_i2v_fal_video_url_from_request(
+    clip_path: Path,
+    fal_request: Mapping[str, Any] | None,
+) -> str | None:
+    """Sync sidecar file from fresh executor metadata (no idempotency index writes)."""
+    request_url = extract_https_fal_video_url(fal_request)
+    if request_url:
+        write_i2v_fal_video_url(clip_path, request_url)
+        return request_url
+    return read_i2v_fal_video_url(clip_path)
+
+
 def ensure_i2v_fal_url_sidecar(
     cache: IdempotencyCache,
     *,
@@ -65,17 +77,14 @@ def ensure_i2v_fal_url_sidecar(
     clip_path: Path,
     fal_request: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """Write ``.fal_url.txt`` when missing, using request metadata and idempotency cache."""
-    existing = read_i2v_fal_video_url(clip_path)
-    if existing:
-        return existing
-    url = extract_https_fal_video_url(fal_request)
+    """Write ``.fal_url.txt`` and persist URL under the I2V write key (main-thread safe)."""
+    url = apply_i2v_fal_video_url_from_request(clip_path, fal_request)
     if not url:
         cached = cache.get(fal_video_url_cache_key(write_key))
         if isinstance(cached, str) and cached.startswith("https://"):
+            write_i2v_fal_video_url(clip_path, cached)
             url = cached
     if not url:
         return None
-    write_i2v_fal_video_url(clip_path, url)
     cache.put_completed(fal_video_url_cache_key(write_key), url)
     return url
