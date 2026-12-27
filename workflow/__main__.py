@@ -67,8 +67,26 @@ def main(argv: list[str] | None = None) -> int:
         "--thread-id",
         help="LangGraph thread id for checkpointing (default: a new uuid per run)",
     )
+    parser.add_argument(
+        "--production",
+        action="store_true",
+        help="after an approved canpitch_reel script (PASS), run the 4-gate production graph",
+    )
+    parser.add_argument(
+        "--production-artifact-dir",
+        default="production_artifacts",
+        help="artifact directory when --production is set (default: production_artifacts)",
+    )
+    parser.add_argument(
+        "--production-spec-profile",
+        choices=("w53_plus", "legacy"),
+        default="w53_plus",
+        help="production spec profile for W53+ join SFX rules (with --production)",
+    )
     args = parser.parse_args(argv)
     domain = get_domain(args.domain)
+    if args.production and args.domain != "canpitch_reel":
+        parser.error("--production is only supported with --domain canpitch_reel")
     brief: dict | None = None
     if args.brief:
         if domain.brief_model is None:
@@ -111,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         from uuid import uuid4
 
         run_config = {"configurable": {"thread_id": args.thread_id or str(uuid4())}}
+    production_result: dict[str, Any] | None = None
     try:
         with checkpointer_cm as checkpointer:
             if checkpointer is not None:
@@ -140,6 +159,59 @@ def main(argv: list[str] | None = None) -> int:
                     final = graph.get_state(run_config)
                     if final.values:
                         state = dict(final.values)
+
+            if (
+                args.production
+                and state.get("outcome") == "PASS"
+                and state.get("draft")
+                and not state.get("needs_human_review")
+            ):
+                from .production import build_production_graph, initial_production_state
+
+                prod_state = initial_production_state(
+                    draft=state["draft"],
+                    artifact_dir=args.production_artifact_dir,
+                    pre_production_brief=state.get("pre_production_brief"),
+                    spec_profile=args.production_spec_profile,
+                )
+                prod_thread = run_config
+                if prod_thread and checkpointer is not None:
+                    prod_thread = {
+                        "configurable": {
+                            **prod_thread["configurable"],
+                            "thread_id": prod_thread["configurable"]["thread_id"] + ":production",
+                        }
+                    }
+                prod_graph = build_production_graph(checkpointer=checkpointer)
+                prod_input: Any = prod_state
+                if prod_thread and checkpointer is not None:
+                    snap = prod_graph.get_state(prod_thread)
+                    if snap.values:
+                        prod_state = dict(snap.values)
+                    if snap.next:
+                        prod_input = None
+                if prod_input is not None:
+                    for update in prod_graph.stream(
+                        prod_input, stream_mode="updates", config=prod_thread or None
+                    ):
+                        for node, change in update.items():
+                            if change.get("history"):
+                                print(
+                                    f"[production:{node}] {change['history'][-1]['detail']}",
+                                    file=sys.stderr,
+                                )
+                            prod_state.update(change)
+                if prod_thread and checkpointer is not None:
+                    final_prod = prod_graph.get_state(prod_thread)
+                    if final_prod.values:
+                        prod_state = dict(final_prod.values)
+                production_result = {
+                    "outcome": prod_state.get("outcome"),
+                    "production_manifest": prod_state.get("production_manifest"),
+                    "rendered_mp4_path": prod_state.get("rendered_mp4_path"),
+                    "qa_errors": prod_state.get("qa_errors"),
+                    "gate1_errors": prod_state.get("gate1_errors"),
+                }
     except (CriticError, ResearchError) as exc:  # Claude CLI failures in research and generation
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -157,7 +229,15 @@ def main(argv: list[str] | None = None) -> int:
         "human_review_reason",
         "history",
     )
-    print(json.dumps({key: state.get(key) for key in keys}, ensure_ascii=False, indent=2))
+    output = {key: state.get(key) for key in keys}
+    if production_result is not None:
+        output["production"] = production_result
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    prod_outcome = (production_result or {}).get("outcome")
+    if production_result is not None and prod_outcome not in (None, "PASS"):
+        if prod_outcome in ("AWAITING_CHEAP_APPROVAL", "AWAITING_PUBLISH_GO"):
+            return 0
+        return 1
     return 1 if state["needs_human_review"] else 0
 
 

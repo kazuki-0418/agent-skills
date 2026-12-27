@@ -207,6 +207,22 @@ mkdir -p vault
 - vault 読み込み時、`canpitch_reel` では `canpitch-reel-script` タグ付き wiki の直近 3 本を `recent_reel_script_rank`（1=最新）付きで `vault_context` に載せ、critic が直近台本との同型量産を判定できるようにする（`mistakes/` の優先と `max_chars` 予算は従来どおり。critic rubric はそのランク付きノートでのみ反復チェックを許可）。
 - critic のドメイン基準（`critic_criteria`）では、構造化された `pre_production_brief`（`primary_source_evidence` 含む）に対して一次ソースの根拠・直近台本との反復回避・整合・シェアされやすさ（sends per reach の観点）・冒頭 3 秒と軽量フォーマットを見る。市場分析や ±10pt 級の勝敗閾値は上流のマーケ分析部長の役割で、reviewer では仮説の上書きや数値予測はしない。
 
+### canpitch リール制作（4 ゲート LangGraph）
+
+台本 PASS 後の制作は `workflow/production/` の別グラフ。正本仕様は `workflow/specs/05-reel-production-specs.md`。ゲートは (1) 制作仕様＋カット別 I2V マニフェスト、(2) キーフレーム／1 カット試作の `interrupt()` 承認、(3) 課金生成（SHA-256 冪等キャッシュ・予算上限）、(4) 書き出し後の機械 QA と最終公開 GO `interrupt()`。
+
+```bash
+# 台本パイプラインのあと続けて制作（チェックポイントは script と production で thread_id を分ける）
+python -m workflow "…" --domain canpitch_reel --brief workflow/templates/canpitch_reel_brief.example.yaml \
+  --vault vault --production --checkpoint-db checkpoints.sqlite --thread-id reel-w53-01
+
+# 承認済み台本 JSON だけから制作
+python -m workflow.production --draft-json draft.json --brief workflow/templates/canpitch_reel_brief.example.yaml \
+  --artifact-dir artifacts/w53-01 --checkpoint-db checkpoints.sqlite --thread-id w53-prod --resume true
+```
+
+`--resume` は `interrupt()` 再開用（`Command(resume=…)`）。課金 API は executor 注入で差し替え可能。`pytest` は fake executor のみでオフライン。
+
 ## ドメインを差し替える
 
 `DraftModel` を継承して `DomainSpec` を作り、`build_graph` に渡す。`title`、`tags`、`created`、`wikilinks`、`evidence`、`claims` は `DraftModel` から引き継ぐ。ノードとグラフは変更しない。`--domain` で選べるようにするには、`schemas.py` の `DOMAINS` に加える。
