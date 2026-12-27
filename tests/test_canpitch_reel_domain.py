@@ -135,6 +135,10 @@ def test_forbidden_phrase_inside_a_verbatim_excerpt_is_the_sources_own():
     [
         "次の会議の前に、この一言を練習しておく",
         "次の会議の前に、この一言を練習しておく。",
+        "この一言を練習しておくよ。",
+        "練習しておくね。",
+        "練習しておくか。",
+        "練習しておきましょう。",
         "この一言、声に出しておこう！",
         "この一言を用意しておくね😇",
         "この一言を用意しておく、次の会議で。",
@@ -152,6 +156,8 @@ def test_self_talk_closing_regenerates(line):
         "会議の前に、この一言を声に出しておいて。",
         "この一言を覚えておくと、振られた瞬間に使える。次の会議で言ってみて。",
         "Next time you can pitch an idea, say this first.",
+        "黙ったままにしておくなよ。次はこの一言を返して。",
+        "黙ったままにしておくなね。次はこの一言を返して。",
     ],
 )
 def test_direct_closing_is_accepted(line):
@@ -196,10 +202,39 @@ def test_bare_meeting_practice_in_the_app_note_is_a_claim():
         "Meeting practice is coming soon to the app.",
         "You can't practice meetings alone.",
         "Practice this line before your next meeting.",
+        "Meeting practice will not be available in the app.",
+        "Meeting practice cannot be offered.",
+        "The app does not currently offer live meeting practice.",
+        "Meeting practice won't be available in the app yet.",
+        "Meeting practice will never be available in the app.",
     ],
 )
 def test_honest_mentions_of_meetings_are_accepted(text):
     assert CANPITCH_REEL_SCRIPT.check_draft(with_beat(on_screen_text=text)) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Meeting practice cannot be offered.", "Meeting practice will not be available in the app."],
+)
+def test_a_modal_negation_in_the_app_note_is_not_an_offer(text):
+    caption = f"ビジネス英語のスピーキング練習アプリ。{text}"
+    assert CANPITCH_REEL_SCRIPT.check_draft(reel_with(caption_and_app_note=caption)) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You can practice meetings without a partner.",
+        "No partner needed: practice real meetings in the app.",
+        "Meeting practices are available in the app.",
+        "Not sure what to say? Practice real meetings in the app.",
+        "Meeting practice will not be available for long, try it in the app.",
+        "Meeting practice can't be offered anywhere else in the app.",
+    ],
+)
+def test_an_unrelated_negation_does_not_hide_an_offer(text):
+    assert_regenerates(with_beat(on_screen_text=text), "meeting practice")
 
 
 # --- Evidence: always RETRY_RESEARCH --------------------------------------
@@ -232,6 +267,64 @@ def test_missing_evidence_wins_over_a_wording_error():
 )
 def test_hedged_facts_go_to_research(draft):
     assert validated(draft)["next_node"] == R
+
+
+OWN_HEDGES = [
+    {"title": "おそらく一番使う一言"},
+    {"business_english_payoff": "Let me think. = たぶん一番使う一言"},
+    {"closing_line": "たぶん役に立つから、次の会議で言ってみて。"},
+    {"caption_and_app_note": "多分知らない一言。ビジネス英語のスピーキング練習アプリ。"},
+]
+
+
+@pytest.mark.parametrize("changes", OWN_HEDGES, ids=[next(iter(c)) for c in OWN_HEDGES])
+def test_hedges_in_our_own_wording_regenerate(changes):
+    assert_regenerates(reel_with(**changes), "speculative wording")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"title": "おそらく一番使う一言"}, {"closing_line": "練習しておく"}, {"title": "会議の練習ができる"}],
+    ids=["own hedge", "self-talk", "meeting offer"],
+)
+def test_a_hedged_fact_wins_over_wording_errors(changes):
+    assert validated(reel_with(target_pain="おそらく会議が苦手", **changes))["next_node"] == R
+
+
+def test_research_is_not_asked_to_verify_our_own_wording():
+    draft = reel_with(target_pain="おそらく会議が苦手", title="たぶん一番使う一言")
+    (issue,) = CANPITCH_REEL_SCRIPT.check_draft(draft)
+    assert "たぶん一番使う一言" in issue.message
+    assert issue.gaps == ('Find evidence for, or correct: "おそらく会議が苦手"',)
+
+
+PUNCTUATED_HOOK = "たぶん、一番よく使う一言が出なかった"
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "たぶん一番よく使う一言が出なかった",
+        "たぶん一番よく使う一言が、出なかった。",
+        "たぶん, 一番 よく使う一言が 出なかった",
+        "たぶん，一番よく使う一言が出なかった",
+    ],
+)
+def test_quoting_the_hook_with_other_punctuation_is_not_a_hedge(quote):
+    voc = {**VOC, "excerpt_or_fact": PUNCTUATED_HOOK}
+    draft = reel_with(hook_line=PUNCTUATED_HOOK, evidence=[voc], title=f"「{quote}」の直し方")
+    assert CANPITCH_REEL_SCRIPT.check_draft(draft) == []
+
+
+def test_a_hedge_outside_the_quoted_hook_is_still_rejected():
+    voc = {**VOC, "excerpt_or_fact": PUNCTUATED_HOOK}
+    draft = reel_with(
+        hook_line=PUNCTUATED_HOOK,
+        evidence=[voc],
+        title="「たぶん一番よく使う一言が出なかった」はおそらく直せる",
+    )
+    errors = CANPITCH_REEL_SCRIPT.validate_draft(draft)
+    assert len(errors) == 1 and "おそらく" in errors[0]
 
 
 def test_hedges_in_a_verbatim_hook_and_spoken_lines_pass_the_validator_and_the_critic_gate():

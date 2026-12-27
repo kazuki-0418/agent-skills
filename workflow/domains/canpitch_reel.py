@@ -1,7 +1,8 @@
 """Domain: script for a short canpitch reel.
 
-Wording rules raise plain ``ValueError``, which ``_lacks_evidence`` leaves to the generator
-(RETRY_GENERATE). Only missing evidence and hedged facts go back to research (RETRY_RESEARCH).
+Wording rules, hedges in the draft's own wording included, raise plain ``ValueError``, which
+``_lacks_evidence`` leaves to the generator (RETRY_GENERATE). Only missing evidence and hedged
+facts go back to research (RETRY_RESEARCH).
 
 ``workflow.schemas`` re-exports everything public here; import it from there or from ``workflow``.
 """
@@ -30,8 +31,8 @@ def _fold(text: str) -> str:
 _SELF_TALK_ENDING = re.compile(
     r"(?:[てで][お置](?:くべし|く|こう?|きましょう|きます|きたい)"
     r"|(?<!ちょ)[しっえんい]と(?:く|こう?)|んど(?:く|こう))"  # not ちょっとこう
-    r"(?:かな|っと|[ねよなわかぞぜ])*ー*"
-    r"(?<!くな)(?!\w)"  # 「しておくな」 tells the viewer not to
+    r"(?!(?<=く)な[よね]?(?!\w))"  # 「しておくな(よ・ね)」 tells the viewer not to
+    r"(?:かな|っと|[ねよなわかぞぜ])*ー*(?!\w)"
 )
 _APP_NAME = re.compile(r"canpitch|キャン[\s・･-]*ピッチ")
 
@@ -62,9 +63,18 @@ _MEETING_PRACTICE_EN = re.compile(
 )
 _OFFER_EN = re.compile(r"\b(?:can|now|available|lets?|apps?|features?|modes?|canpitch)\b")
 # A negation counts only next to the practice phrase: "without a partner" denies nothing.
-_NO_OFFER_BEFORE_EN = re.compile(r"(?:\b(?:cannot|never|not|no|without)|n['’]t)(?: [\w'’]+){0,2} $")
+_NO_OFFER_BEFORE_EN = re.compile(
+    r"(?:(?:\b(?:cannot|never|not|no|without)|n['’]t)(?: [\w'’]+){0,2}"
+    # 「does not currently offer live …」: only these words may stretch the gap
+    r"|(?:\bcannot|\bnot|n['’]t)(?: (?:currently|yet))?"
+    r" (?:offer|support|include|provide)(?: (?:a|an|any|live|real))*) $"
+)
 _NO_OFFER_AFTER_EN = re.compile(
     r"^(?: [\w'’]+){0,2}? (?:(?:is|are)(?: not|n['’]t)\b|(?:is |are )?unavailable\b)"
+    # 「cannot be offered」, ending the clause: 「won\x27t be available for long」 still offers it
+    r"|^(?: (?:features?|modes?))? (?:will (?:not|never)|won['’]t|cannot|can not|can['’]t)(?: (?:currently|yet))?"
+    r" be (?:available|offered|supported|provided|included)"
+    r"(?=(?: (?:yet|in (?:the |this |our )?app)\b)* ?(?:$|[,;:)]))"
 )
 
 
@@ -105,6 +115,12 @@ _JA_HEDGES = tuple(word for word in DEFAULT_SPECULATIVE_WORDS if not word.isasci
 def _letters(text: str) -> str:
     """Folded text without spaces or punctuation."""
     return re.sub(r"[\W_]+", "", _fold(text))
+
+
+def _without_quote(text: str, quote: str) -> str:
+    """Folded ``text`` minus each quote of ``quote``, however it is spaced or punctuated."""
+    pattern = r"[\W_]*".join(map(re.escape, _letters(quote)))
+    return re.sub(pattern, "。", _fold(text)) if pattern else text
 
 
 class ReelBeat(BaseModel):
@@ -162,12 +178,16 @@ class CanpitchReelScriptDraft(DraftModel):
         found = find_speculation(facts, DEFAULT_SPECULATIVE_WORDS)
         # Dialogue (hook_line, beats) is a character speaking. These fields are our own words.
         own = [self.title, self.business_english_payoff, self.closing_line, self.caption_and_app_note]
-        own = [text.replace(self.hook_line, "") for text in own]  # quoting the hook is fine
-        found += find_speculation(own, _JA_HEDGES)
-        if found:
-            message = "speculative wording: " + "; ".join(f'"{word}" in "{text}"' for word, text in found)
+        own = [_without_quote(text, self.hook_line) for text in own]  # quoting the hook is fine
+        reworded = find_speculation(own, _JA_HEDGES)
+        if not (found or reworded):
+            return self
+        message = "speculative wording: " + "; ".join(
+            f'"{word}" in "{text}"' for word, text in found + reworded
+        )
+        if found:  # a hedged fact needs research, whatever else is wrong
             raise _unsupported("speculation", message, [text for _, text in found])
-        return self
+        raise ValueError(message)
 
     @model_validator(mode="after")
     def _closing_speaks_to_the_viewer(self) -> CanpitchReelScriptDraft:

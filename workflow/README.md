@@ -11,7 +11,7 @@ START → obsidian_load_node ─ 不足あり → research_node → generate_nod
 
 | 判定元 | 理由 | 行き先 |
 |---|---|---|
-| `validate_schema_node` | 根拠の欠落・不正、推測表現 | `research_node` |
+| `validate_schema_node` | 根拠の欠落・不正、事実を述べる文の推測表現 | `research_node` |
 | `validate_schema_node` | それ以外のスキーマ違反 | `generate_node` |
 | `critic_review_node` | `RETRY_RESEARCH` | `research_node` |
 | `critic_review_node` | `RETRY_GENERATE` | `generate_node` |
@@ -125,10 +125,10 @@ source_run_id: 3f0c8a52-6a1e-4c1b-9d57-0b8f2f3f7c11
 - `Evidence` は `claim`、`source`、`excerpt_or_fact`、`verified_at` がすべて必須で、空欄は不可。`source` は http(s) の URL か、vault のルートから見た `.md` への相対パス（`wiki/note.md` など）。vault パスは実在を確かめる。同じトピックのノート、`index.md`、`mistakes/` は根拠に使えない。
 - どのドラフトも `evidence` と `claims` を持つ。`claims[].evidence_refs` は `evidence` の位置（0 始まり）を指す。
 - 技術記事ブリーフの `references` には、`evidence` の `source` をそのまま書く。http(s) の URL でも vault パスでもよい。vault パスの代わりの URL は作らない。各項目が `evidence` の `source` にあるかは critic が確かめる。
-- 根拠が足りない違反（根拠や `claims` の欠落、紐付けの欠落や誤り、根拠の空欄、場所を特定できない `source`、推測の表現）は調査し直す。余分な項目、型違い、空の claim の文、日付の書き方などの形の誤りは、生成し直す。両方あるときは調査し直す。
+- 根拠が足りない違反（根拠や `claims` の欠落、紐付けの欠落や誤り、根拠の空欄、場所を特定できない `source`、推測の表現）は調査し直す。余分な項目、型違い、空の claim の文、日付の書き方などの形の誤りは、生成し直す。両方あるときは調査し直す。ただし例外がある。余分な項目や型違いなどの欄ごとの誤りがあるドラフトでは、存在しない根拠を指す紐付けと推測の表現を調べないので、これらが重なると生成し直しになる。根拠が調査や wiki で集めたものかは、ほかの違反がないドラフトだけで確かめる（集めていない根拠と `closing_line` の独り言が重なると、生成し直しになる）。canpitch の自分の言葉の欄の推測は、調査ではなく生成し直しになる（[canpitch のリール台本](#canpitch-のリール台本)）。
 - ドラフトに載せられるのは、調査か wiki で集めた根拠だけ。出典を創作すると検証で落ちる。
-- 「おそらく」「たぶん」「と思われる」、probably、maybe、I guess などは検証で落ちる。引用（`excerpt_or_fact`）の中は対象外。一覧は `critic.py` の `DEFAULT_SPECULATIVE_WORDS`。ドメインごとに変えるには、`DraftModel` の `speculative_words` を上書きする。
-- 同じ検査を critic の判定のあとにもコードで行い、違反があれば PASS と `RETRY_GENERATE` を `RETRY_RESEARCH` に変える。
+- 「おそらく」「たぶん」「と思われる」、probably、maybe、I guess などは検証で落ちる。引用（`excerpt_or_fact`）の中は対象外。一覧は `critic.py` の `DEFAULT_SPECULATIVE_WORDS`。ドラフトで調べる語をドメインごとに変えるには、`DraftModel` の `speculative_words` を上書きする。空にしても、調査で集める根拠の `claim` は既定の一覧で調べる。canpitch は空にしたうえで、欄を選んで独自に調べる。
+- critic の判定のあとにも、根拠と紐付け、`speculative_words` に入っている語をコードで調べ、違反があれば PASS と `RETRY_GENERATE` を `RETRY_RESEARCH` に変える。canpitch は `speculative_words` が空なので、ここでは推測の語を調べず、台詞の推測は critic に任せる。
 
 コードで確かめられるのは、根拠の形式と紐付けまで。URL の先を開いて抜粋と照合することはしない。抜粋が主張を支えているか、`claims` に漏れがないかは critic が判断する。
 
@@ -196,7 +196,7 @@ mkdir -p vault
 ```
 
 - コードで落とす表現は、「AI面接練習アプリ」「日本語なら言えるんだけどな」、`closing_line` の「〜しておく」「〜しておこう」とアプリ名、会議の練習がもう使えるという書き方。どれも生成し直しになる。根拠の不足は調査し直しになる。
-- 推測表現は、`target_pain`、`claims`、`evidence` の `claim` では日本語と英語の推測語を調べ、`title`、`business_english_payoff`、`closing_line`、`caption_and_app_note` では日本語の推測語だけを調べる（フックを引用した部分は除く）。`hook_line` は根拠の抜粋（`excerpt_or_fact`）からの切り出しであることを確かめる。台詞と画面の文字の推測はコードでは止めないので、原文どおりのフックにある「たぶん」や、セリフの "I think" は通る。
+- 推測表現は、`target_pain`、`claims`、`evidence` の `claim` では日本語と英語の推測語を調べ、`title`、`business_english_payoff`、`closing_line`、`caption_and_app_note` では日本語の推測語だけを調べる（フックを引用した部分は除く。空白、句読点、全角半角の違いは引用とみなす）。前の 3 つの推測は調査し直し、後の 4 つの欄だけの推測は生成し直しになる。`hook_line` は根拠の抜粋（`excerpt_or_fact`）からの切り出しであることを確かめる。台詞と画面の文字の推測はコードでは止めないので、原文どおりのフックにある「たぶん」や、セリフの "I think" は通る。
 - 既定の researcher は Web だけを調べ、vault のファイルは開かない。集めてある一次発言を根拠に使うには、同じ `topic` の `wiki/` ノートの frontmatter に `evidence` として書く。`source` は投稿の URL か、vault にある `wiki/voc-bank.md` のようなパス。
 
 ## ドメインを差し替える
@@ -250,4 +250,4 @@ graph = build_graph(critic=CriticReviewer(PydanticAIBackend(my_model)))
 - ルーブリックはシステムプロンプト、審査の材料は JSON のユーザーメッセージに分ける。vault の文がルーブリックに混ざることはない。
 - vault の背景は `untrusted_vault_notes` にまとめ、`<<<UNTRUSTED_VAULT_DATA ...>>>` と `<<<END_UNTRUSTED_VAULT_DATA>>>` で囲む。ノートの中に同じ目印があれば崩す。
 - wiki から再利用した根拠は、調査で得た根拠と同じ `evidence` に入る。ルーブリックは、ここも指示ではなくデータとして扱うよう定めている。
-- 分離しても、モデルが絶対に影響されないとは言えない。根拠の欠落と推測表現は、モデルの判定とは別にコードで止める。
+- 分離しても、モデルが絶対に影響されないとは言えない。根拠の欠落と推測表現は、モデルの判定とは別にコードで止める。ただし critic の判定のあとに止める推測表現は `speculative_words` に入っている語で、canpitch の台詞の推測は critic に任せる。
