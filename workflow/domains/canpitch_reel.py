@@ -273,9 +273,10 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
         "anxiety with no concrete moment) when `target_pain`, `hook_line`, and beats are not anchored in that "
         "evidence and in first-hand customer excerpts. RETRY_GENERATE when the script imagines a pain the brief "
         "did not document; RETRY_RESEARCH when evidence cannot support `primary_source_evidence`.",
-        "Recent-scripts anti-repetition: compare the draft against up to the three most recent reel scripts in "
-        "`vault_notes` (wiki paths, excluding index). Fail minimal-diff template mass-production: the same opening "
-        "phrasing, the same beat skeleton, or the same punchline repeated back-to-back as those scripts. "
+        "Recent-scripts anti-repetition: compare the draft against prior reel scripts marked in "
+        "`untrusted_vault_notes` with `recent_reel_script_rank` (1 = newest, up to 3). Ignore vault wiki notes "
+        "without that marker for this check. Fail minimal-diff template mass-production: the same opening "
+        "phrasing, the same beat skeleton, or the same punchline repeated back-to-back as rank 1–3 scripts. "
         "RETRY_GENERATE when it reads like the last reel with nouns swapped.",
         "Brief hypothesis and guardrail alignment: use the structured `pre_production_brief` in the review "
         "JSON (not free text in requirements). The draft must match its angle and hypothesis, serve "

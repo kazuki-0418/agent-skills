@@ -28,6 +28,15 @@ MAX_FILE_CHARS = 1_000_000
 _TRIMMED = "\n…[trimmed]"
 # Share of the search terms a note must contain to count as related.
 _MIN_RELEVANCE = 0.5
+_CANPITCH_REEL_SCRIPT_TAG = "canpitch-reel-script"
+
+
+def _note_tags(note: VaultNote) -> set[str]:
+    return {normalize(tag) for tag in _scalar_texts(note.meta.get("tags"))}
+
+
+def _is_canpitch_reel_script(note: VaultNote) -> bool:
+    return normalize(_CANPITCH_REEL_SCRIPT_TAG) in _note_tags(note)
 
 
 @dataclass(frozen=True)
@@ -153,8 +162,11 @@ class VaultReader:
         """Wiki notes about exactly this topic."""
         return [note for note in self.notes("wiki") if note.covers(topic)]
 
-    def recent_wiki_notes(self, limit: int = 3) -> list[VaultNote]:
-        """Up to ``limit`` newest ``wiki/`` notes by mtime, excluding ``wiki/index.md``."""
+    def recent_wiki_notes(self, limit: int = 3, *, reel_scripts_only: bool = False) -> list[VaultNote]:
+        """Up to ``limit`` newest ``wiki/`` notes by mtime, excluding ``wiki/index.md``.
+
+        When ``reel_scripts_only``, keep only notes tagged ``canpitch-reel-script`` (workflow saves).
+        """
         if limit < 1:
             return []
         index = (self.root / WIKI / INDEX).resolve()
@@ -166,6 +178,8 @@ class VaultReader:
             except OSError:
                 continue
             if note := self._read(path, "wiki"):
+                if reel_scripts_only and not _is_canpitch_reel_script(note):
+                    continue
                 try:
                     dated.append((path.stat().st_mtime, note))
                 except OSError as exc:
@@ -200,8 +214,9 @@ class VaultReader:
 
         Priority: the topic's wiki notes, AGENTS.md, playbooks, related mistakes, related wiki
         notes. One note may use a third of the budget, so a huge one cannot crowd out the rest.
-        When ``recent_wiki_count`` > 0, up to that many newest ``wiki/`` notes (excluding index) are
-        appended after that pass using only remaining budget, so mistakes guardrails keep priority.
+        When ``recent_wiki_count`` > 0, up to that many newest saved reel scripts (``canpitch-reel-script``
+        tag, excluding index) are appended after that pass using only remaining budget, each with
+        ``recent_reel_script_rank`` (1 = newest), so mistakes guardrails keep priority.
         """
         searches = [topic, *queries]
         ranked: list[tuple[tuple, VaultNote]] = []
@@ -236,13 +251,22 @@ class VaultReader:
                 remaining -= len(content)
         if recent_wiki_count > 0 and remaining > 0:
             seen = {item["path"] for item in context}
-            for note in self.recent_wiki_notes(recent_wiki_count):
+            for rank, note in enumerate(
+                self.recent_wiki_notes(recent_wiki_count, reel_scripts_only=True), start=1
+            ):
                 if note.path in seen or remaining <= 0:
                     continue
                 limit = min(remaining, per_note_cap)
                 content = _trim(note.body.strip(), limit)
                 if content:
-                    context.append({"path": note.path, "kind": note.kind, "content": content})
+                    context.append(
+                        {
+                            "path": note.path,
+                            "kind": note.kind,
+                            "content": content,
+                            "recent_reel_script_rank": str(rank),
+                        }
+                    )
                     remaining -= len(content)
                     seen.add(note.path)
         return context

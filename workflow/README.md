@@ -204,7 +204,7 @@ mkdir -p vault
 - コードで落とす表現は、「AI面接練習アプリ」「日本語なら言えるんだけどな」、`closing_line` の「〜しておく」「〜しておこう」とアプリ名、会議の練習がもう使えるという書き方。どれも生成し直しになる。根拠の不足は調査し直しになる。
 - 推測表現は、`target_pain`、`claims`、`evidence` の `claim` では日本語と英語の推測語を調べ、`title`、`business_english_payoff`、`closing_line`、`caption_and_app_note` では日本語の推測語だけを調べる（フックを引用した部分は除く。空白、句読点、全角半角の違いは引用とみなす）。前の 3 つの推測は調査し直し、後の 4 つの欄だけの推測は生成し直しになる。`hook_line` は根拠の抜粋（`excerpt_or_fact`）からの切り出しであることを確かめる。台詞と画面の文字の推測はコードでは止めないので、原文どおりのフックにある「たぶん」や、セリフの "I think" は通る。
 - 既定の researcher は Web だけを調べ、vault のファイルは開かない。集めてある一次発言を根拠に使うには、同じ `topic` の `wiki/` ノートの frontmatter に `evidence` として書く。`source` は投稿の URL か、vault にある `wiki/voc-bank.md` のようなパス。
-- vault 読み込み時、`canpitch_reel` では `wiki/` の直近 3 本（`index.md` 除く）を関連度に依存せず `vault_context` に載せ、直近台本との同型量産を critic が見られるようにする（`mistakes/` の優先と `max_chars` 予算は従来どおり）。
+- vault 読み込み時、`canpitch_reel` では `canpitch-reel-script` タグ付き wiki の直近 3 本を `recent_reel_script_rank`（1=最新）付きで `vault_context` に載せ、critic が直近台本との同型量産を判定できるようにする（`mistakes/` の優先と `max_chars` 予算は従来どおり。critic rubric はそのランク付きノートでのみ反復チェックを許可）。
 - critic のドメイン基準（`critic_criteria`）では、構造化された `pre_production_brief`（`primary_source_evidence` 含む）に対して一次ソースの根拠・直近台本との反復回避・整合・シェアされやすさ（sends per reach の観点）・冒頭 3 秒と軽量フォーマットを見る。市場分析や ±10pt 級の勝敗閾値は上流のマーケ分析部長の役割で、reviewer では仮説の上書きや数値予測はしない。
 
 ## ドメインを差し替える

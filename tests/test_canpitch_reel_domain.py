@@ -102,7 +102,7 @@ def test_critic_criteria_include_anti_ai_slop_checks():
     assert "Primary-source grounding" in criteria
     assert "primary_source_evidence" in criteria
     assert "Recent-scripts anti-repetition" in criteria
-    assert "three most recent" in criteria
+    assert "recent_reel_script_rank" in criteria
 
 
 def test_critic_criteria_market_analysis_boundary_is_out_of_scope_for_reviewer():

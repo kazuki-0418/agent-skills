@@ -241,10 +241,11 @@ def wrap_untrusted(notes: Sequence[Mapping[str, str]]) -> str:
     blocks = []
     for note in notes:
         path = " ".join(defuse(note["path"]).split())
-        blocks.append(
-            f"<<<UNTRUSTED_VAULT_DATA path={json.dumps(path, ensure_ascii=False)}>>>\n"
-            f"{defuse(note['content'])}\n<<<END_UNTRUSTED_VAULT_DATA>>>"
-        )
+        header = f"<<<UNTRUSTED_VAULT_DATA path={json.dumps(path, ensure_ascii=False)}"
+        if rank := note.get("recent_reel_script_rank"):
+            header += f" recent_reel_script_rank={defuse(rank)}"
+        header += ">>>"
+        blocks.append(f"{header}\n{defuse(note['content'])}\n<<<END_UNTRUSTED_VAULT_DATA>>>")
     return "\n".join(blocks)
 
 
