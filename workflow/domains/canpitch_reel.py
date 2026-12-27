@@ -255,10 +255,29 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
         "hedges. A verbatim hook and spoken lines may."
     ),
     critic_criteria=(
+        "Reviewer boundary: market analysis and strict statistical win/lose numerical thresholds (such as "
+        "±10 percentage-point bands) belong to the upstream marketing analysis stage (マーケ分析部長), not this "
+        "reviewer. Check alignment against the given brief and hypothesis; do not rewrite or override the "
+        "brief's hypothesis, and do not predict or grade performance metrics here.",
+        "Brief hypothesis and guardrail alignment: in `requirements` and `research_context`, find the "
+        "pre-production brief's angle, single-variable hypothesis, and target metric. The draft must stay "
+        "aligned with that angle and hypothesis and serve that metric directionally, without violating "
+        "guardrails such as clickbait or exaggerated hooks, speaking the app name in any `spoken_line`, "
+        "or policy violations stated in the brief. Drift from the brief's single-variable test is "
+        "RETRY_GENERATE.",
+        "Shareability (sends per reach): the reel needs genuine relatable pull that would make a viewer "
+        "want to send it to a colleague or English-learning peer (Instagram's top unconnected-reach signal). "
+        "A specific workplace moment plus a payoff worth saving or forwarding passes; generic advice, "
+        "lecture tone, or pain with no \"that's me\" moment fails.",
+        "First 3 seconds and lightweight format: the beat covering 0-3 seconds must hook immediately with "
+        "no slow setup, title card, or silent pause before tension. `format_type` and every "
+        "`visual_emotion_reason` must stay within a lightweight, fast-iteration reel (inner_voice_picture_drama, "
+        "solo_pov, or two_person_dialogue with simple visuals)—not heavy animation or slow-to-produce "
+        "production setups.",
         "A hedge inside `hook_line`, `spoken_line` or `on_screen_text` is a character speaking, not the "
         "draft guessing: do not treat it as speculation.",
-        "Something pulls the viewer forward from second 0 and through every beat: each beat leaves a question "
-        "or tension that the next one answers. A slow or gloomy monologue or a silent pause fails.",
+        "After the first 3 seconds, something still pulls the viewer through every beat: each beat leaves a "
+        "question or tension that the next one answers. A slow or gloomy monologue or a silent pause fails.",
         "The target and pain come from a first-hand customer voice in the evidence, not from a coach, a service "
         "or an invented persona. `hook_line` is a verbatim cut of an `excerpt_or_fact`: shortened is fine, "
         "reworded is not. No handle or source attribution appears on screen. If the evidence holds no such "

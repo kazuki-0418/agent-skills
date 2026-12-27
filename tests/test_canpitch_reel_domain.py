@@ -82,6 +82,26 @@ def run_reel(**options):
     return run(**{"domain": CANPITCH_REEL_SCRIPT, "drafts": (REEL,), "researches": VOC_RESEARCH, **options})
 
 
+# --- Critic rubric (domain criteria) --------------------------------------
+
+
+def test_critic_criteria_include_brief_shareability_and_hook_perspectives():
+    criteria = "\n".join(CANPITCH_REEL_SCRIPT.critic_criteria)
+    assert "Brief hypothesis and guardrail alignment" in criteria
+    assert "single-variable hypothesis" in criteria
+    assert "Shareability (sends per reach)" in criteria
+    assert "First 3 seconds and lightweight format" in criteria
+    assert "0-3 seconds" in criteria
+
+
+def test_critic_criteria_market_analysis_boundary_is_out_of_scope_for_reviewer():
+    criteria = "\n".join(CANPITCH_REEL_SCRIPT.critic_criteria)
+    assert "マーケ分析部長" in criteria
+    assert "do not rewrite or override the brief's hypothesis" in criteria
+    assert "±10 percentage-point" in criteria
+    assert criteria.index("Reviewer boundary") < criteria.index("Brief hypothesis")
+
+
 # --- Draft structure ------------------------------------------------------
 
 
