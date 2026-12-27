@@ -99,7 +99,7 @@ def offline(request, monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("tests must not start a subprocess")
 
-    if not request.node.get_closest_marker("integration"):
+    if not request.node.get_closest_marker("integration") and not request.node.get_closest_marker("ffmpeg"):
         monkeypatch.setattr(subprocess, "run", refuse)
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)

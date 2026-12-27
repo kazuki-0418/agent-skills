@@ -22,6 +22,9 @@ package = false
 testpaths = ["tests"]
 # "." -> `workflow` and `integrations`, ".cursor/skills" -> `critic_reviewer.critic`
 pythonpath = [".", ".cursor/skills"]
-markers = ["integration: calls the real critic through `claude -p` and uses the subscription's quota"]
+markers = [
+    "integration: calls the real critic through `claude -p` and uses the subscription's quota",
+    "ffmpeg: allows subprocess for ffmpeg/ffprobe mechanical QA fixtures",
+]
 # Plain `pytest` stays offline. `pytest -m integration` overrides this.
 addopts = "-m 'not integration'"
