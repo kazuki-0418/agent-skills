@@ -246,6 +246,15 @@ def test_app_name_in_closing_regenerates_but_is_fine_on_screen(name):
     assert CANPITCH_REEL_SCRIPT.check_draft(with_beat(on_screen_text=name)) == []
 
 
+@pytest.mark.parametrize("spoken", ["canpitchを使えば解決します", "キャンピッチで練習しよう"])
+def test_app_name_in_beat_spoken_line_regenerates(spoken):
+    assert_regenerates(with_beat(spoken_line=spoken), "beats.0.spoken_line: app name")
+
+
+def test_app_name_on_screen_in_beat_is_allowed():
+    assert CANPITCH_REEL_SCRIPT.check_draft(with_beat(on_screen_text="canpitch", spoken_line=HOOK)) == []
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -629,6 +638,74 @@ def test_vault_near_duplicate_hook_uses_bigram_similarity():
     update = validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)
     assert update["next_node"] == G
     assert "hook_line repeats" in "; ".join(update["validation_errors"])
+
+
+def test_retry_generate_reports_all_mechanical_violations_at_once():
+    hook_46 = "あ" * 46
+    voc = {**VOC, "excerpt_or_fact": f"{hook_46}。別の文。"}
+    draft = reel_with(
+        hook_line=hook_46,
+        closing_line="練習しておくね。",
+        beats=[
+            {**REEL["beats"][0], "timing_sec": "3-6", "spoken_line": "canpitchで練習"},
+            REEL["beats"][1],
+        ],
+        title="AI面接練習アプリは使わない",
+        caption_and_app_note="会議の練習ができます。ビジネス英語のスピーキング練習アプリ。",
+        evidence=[voc],
+    )
+    messages = "; ".join(issue.message for issue in CANPITCH_REEL_SCRIPT.check_draft(draft))
+    assert "forbidden words found" in messages
+    assert "hook_line:" in messages
+    assert "closing_line: self-talk" in messages
+    assert "beats.0.spoken_line: app name" in messages
+    assert "first beat must start at second 0" in messages
+    assert "meeting practice" in messages
+
+
+def test_english_hook_with_typographic_punctuation_within_limit_passes():
+    hook = "Wait—I’m completely blanking out right now, what did they just ask me?"
+    assert len(hook) == 70
+    voc = {**VOC, "excerpt_or_fact": hook}
+    draft = reel_with(hook_line=hook, evidence=[voc])
+    assert CANPITCH_REEL_SCRIPT.check_draft(draft) == []
+
+
+def test_english_hook_over_90_chars_regenerates():
+    hook = "x" * 88 + "—ok"
+    assert len(hook) == 91
+    voc = {**VOC, "excerpt_or_fact": hook}
+    assert_regenerates(reel_with(hook_line=hook, evidence=[voc]), "hook_line:")
+
+
+def test_japanese_english_mixed_hook_over_45_chars_regenerates():
+    hook = "会議で suddenly blank " + "あ" * 30
+    voc = {**VOC, "excerpt_or_fact": f"{hook}。頭が真っ白。"}
+    draft = reel_with(hook_line=hook, evidence=[voc])
+    messages = "; ".join(issue.message for issue in CANPITCH_REEL_SCRIPT.check_draft(draft))
+    assert "Japanese/mixed" in messages
+
+
+def test_vault_template_clone_with_two_char_noun_swap_regenerates():
+    prior = "英語の会議で聞き取れなくて愛想笑いした"
+    similar = "英語の商談で聞き取れなくて愛想笑いした"
+    voc = {**VOC, "excerpt_or_fact": f"{similar}。別の文。"}
+    draft = reel_with(hook_line=similar, evidence=[voc])
+    context = [wiki_reel_script(prior, "unrelated payoff phrase xyz")]
+    messages = "; ".join(
+        issue.message
+        for issue in CANPITCH_REEL_SCRIPT.check_draft(draft, vault_context=context)
+    )
+    assert "hook_line repeats" in messages
+
+
+def test_vault_distinct_hooks_sharing_particles_pass():
+    prior = "英語の会議で上司の顔色が変わった瞬間に固まった"
+    hook = "プレゼン前に喉が詰まって声が出なかった"
+    voc = {**VOC, "excerpt_or_fact": f"{hook}。別の文。"}
+    draft = reel_with(hook_line=hook, evidence=[voc])
+    context = [wiki_reel_script(prior, "totally different payoff phrase here ok")]
+    assert CANPITCH_REEL_SCRIPT.check_draft(draft, vault_context=context) == []
 
 
 def test_vault_short_surfaces_only_match_exactly():
