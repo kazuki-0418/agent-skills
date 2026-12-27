@@ -4,20 +4,32 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .providers.constants import (
+    FAL_I2V_DEFAULT_DURATION_SEC,
+    FAL_I2V_MAX_DURATION_SEC,
+    FAL_I2V_MIN_DURATION_SEC,
+    FAL_I2V_MODEL,
+    FAL_IMAGE_MODEL_EDIT,
+    SPEC_VERSION,
+    default_media_provider,
+)
+from .providers.manifest_compat import coerce_cut_spec
 
 NonBlank = Annotated[str, Field(min_length=1)]
 
 
 class CutI2VSpec(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True, populate_by_name=True)
 
     cut_index: int = Field(ge=0)
     timing_sec: NonBlank
     spoken_line: NonBlank
     on_screen_text: NonBlank
-    buzzy_i2v_prompt: NonBlank = Field(
-        description="Buzzy AI image-to-video prompt including gaze, head, and shoulder motion"
+    i2v_prompt: NonBlank = Field(
+        validation_alias=AliasChoices("i2v_prompt", "buzzy_i2v_prompt"),
+        description="fal.ai Kling I2V prompt including gaze, head, and shoulder motion",
     )
     reference_image_required: bool = True
     is_prototype_cut: bool = False
@@ -25,11 +37,31 @@ class CutI2VSpec(BaseModel):
         description="Emotion-driven acting: eyes, head, shoulders; lip-sync must not override expression"
     )
 
+    @property
+    def buzzy_i2v_prompt(self) -> str:
+        """Deprecated alias retained for historical winners and W52/W53 #1 records."""
+        return self.i2v_prompt
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_legacy_prompt(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return coerce_cut_spec(data)
+        return data
+
 
 class ProductionManifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
 
-    spec_version: NonBlank = "2026-12-26"
+    spec_version: NonBlank = SPEC_VERSION
+    provider: NonBlank = Field(default_factory=lambda: default_media_provider().value)
+    image_model: NonBlank = FAL_IMAGE_MODEL_EDIT
+    video_model: NonBlank = FAL_I2V_MODEL
+    default_i2v_duration_sec: float = Field(
+        default=FAL_I2V_DEFAULT_DURATION_SEC,
+        ge=FAL_I2V_MIN_DURATION_SEC,
+        le=FAL_I2V_MAX_DURATION_SEC,
+    )
     format_type: NonBlank
     single_voice_id: NonBlank = Field(description="One ElevenLabs voice id for JP and EN lines")
     require_video_call_join_sfx: bool = Field(
@@ -49,6 +81,13 @@ class ProductionManifest(BaseModel):
     made_with_ai_required: bool = True
     cuts: list[CutI2VSpec] = Field(min_length=1)
     expected_spoken_lines: list[NonBlank] = Field(min_length=1)
+
+    @field_validator("provider")
+    @classmethod
+    def _provider_non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("provider must be non-empty")
+        return value.strip()
 
     @model_validator(mode="after")
     def _prototype_marked(self) -> ProductionManifest:

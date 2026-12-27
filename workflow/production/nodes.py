@@ -13,7 +13,9 @@ from integrations.obsidian import VaultError, VaultReader, VaultWriter
 from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard
 from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache
+from .idempotency_keys import resolve_i2v_cached_artifact
 from .manifest import ProductionManifest
+from .providers.manifest_compat import coerce_production_manifest
 from .qa import MechanicalRenderVerifier, RenderVerifier
 from .cli_support import keyframe_reference_hash, parse_gate_resume
 from .spec_rules import validate_and_build_manifest
@@ -179,7 +181,9 @@ def cheap_stage_prep_node(
     """Prepare keyframes and 1-cut prototype only — no interrupt here."""
     node = "cheap_stage_prep_node"
     ex = executors or default_fake_executors()
-    manifest = ProductionManifest.model_validate(state["production_manifest"])
+    manifest = ProductionManifest.model_validate(
+        coerce_production_manifest(state["production_manifest"])
+    )
     root = Path(state["artifact_dir"])
     root.mkdir(parents=True, exist_ok=True)
 
@@ -239,7 +243,9 @@ def paid_generation_node(
         }
 
     ex = executors or default_fake_executors()
-    manifest = ProductionManifest.model_validate(state["production_manifest"])
+    manifest = ProductionManifest.model_validate(
+        coerce_production_manifest(state["production_manifest"])
+    )
     root = Path(state["artifact_dir"])
     cache = IdempotencyCache(root / "idempotency")
     budget = BudgetGuard(
@@ -261,7 +267,10 @@ def paid_generation_node(
         cost: float,
         label: str,
         produce: Any,
+        prefilled: str | None = None,
     ) -> str:
+        if prefilled is not None:
+            return prefilled
         cached = cache.get(cache_key)
         if cached:
             return str(cached)
@@ -278,18 +287,21 @@ def paid_generation_node(
     try:
         for cut in manifest.cuts:
             ref_hash = keyframe_reference_hash(root, keyframe_paths, cut.cut_index)
-            key = cache.paid_key(
-                operation="buzzy_i2v",
-                model="buzzy-ai-i2v",
-                prompt=cut.buzzy_i2v_prompt,
+            write_key, cached_rel = resolve_i2v_cached_artifact(
+                cache,
+                manifest=manifest,
+                cut=cut,
                 reference_hash=ref_hash,
-                params={"timing_sec": cut.timing_sec, "cut_index": cut.cut_index},
             )
+            prefilled = None
+            if cached_rel is not None:
+                prefilled = str((root / cached_rel).relative_to(root))
             try:
                 rel = _run_paid(
-                    cache_key=key,
+                    cache_key=write_key,
                     cost=ex.i2v.credit_cost(),
                     label=f"i2v cut {cut.cut_index}",
+                    prefilled=prefilled,
                     produce=lambda cut=cut, ref_hash=ref_hash: ex.i2v.generate_clip(
                         cut, artifact_dir=root, reference_hash=ref_hash
                     ),

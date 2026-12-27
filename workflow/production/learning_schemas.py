@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def normalize_skip_rate(value: float) -> float:
@@ -72,6 +72,10 @@ class ProductionTagsRecord(BaseModel):
     hook_archetype: str | None = None
     has_on_screen_hook_text: bool = False
     duration_sec: float | None = Field(default=None, ge=0)
+    provider: str | None = None
+    image_model: str | None = None
+    video_model: str | None = None
+    i2v_cut_count: int = Field(default=0, ge=0)
     buzzy_cut_count: int = Field(default=0, ge=0)
     ending_cta_type: str | None = None
     winner_log: str | None = None
@@ -79,10 +83,18 @@ class ProductionTagsRecord(BaseModel):
     recorded_at: str | None = None
     visual_breakdown: VisualBreakdown6Items | None = None
 
-    @field_validator("buzzy_cut_count", mode="before")
+    @field_validator("i2v_cut_count", "buzzy_cut_count", mode="before")
     @classmethod
     def _cut_count(cls, value: Any) -> int:
         try:
             return int(value)
         except (TypeError, ValueError) as exc:
-            raise ValueError("buzzy_cut_count must be a non-negative integer") from exc
+            raise ValueError("cut_count must be a non-negative integer") from exc
+
+    @model_validator(mode="after")
+    def _sync_legacy_cut_count(self) -> ProductionTagsRecord:
+        if self.i2v_cut_count and not self.buzzy_cut_count:
+            object.__setattr__(self, "buzzy_cut_count", self.i2v_cut_count)
+        elif self.buzzy_cut_count and not self.i2v_cut_count:
+            object.__setattr__(self, "i2v_cut_count", self.buzzy_cut_count)
+        return self

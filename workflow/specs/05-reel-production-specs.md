@@ -1,6 +1,6 @@
 # canpitch リール 動画制作・音声・編集・公開ゲート仕様（2026-12-26）
 
-台本レビュー（`mistakes/canpitch-reel-guardrails.md`）から、動画制作側の仕様を分離したファイル。`canpitch_reel` の自動読み込み対象ではない（`playbooks/`・`mistakes/` ではないため）。制作担当（Claude Code Sonnet の Remotion / ElevenLabs、Buzzy 生成時は Video Director）と、最終 mp4 を見るコンテンツ制作部長が使う。
+台本レビュー（`mistakes/canpitch-reel-guardrails.md`）から、動画制作側の仕様を分離したファイル。`canpitch_reel` の自動読み込み対象ではない（`playbooks/`・`mistakes/` ではないため）。制作担当（Claude Code Sonnet の Remotion / ElevenLabs、**fal.ai**（Nano Banana 静止画 + Kling 4.0 Flash I2V）生成時は Video Director）と、最終 mp4 を見るコンテンツ制作部長が使う。旧 Buzzy / Seedance 記録は読み取り専用で互換維持するが、新規ランの既定は fal.ai（2026-12-27 決定）。
 
 ## 1. 画面と Instagram UI セーフゾーン（1080×1920）
 - 隠れる範囲: 上 14%（269px）・下 35%（672px）・左右 6%（65px）。右側のアイコン列は実測で約 130px 幅まで掛かるので、右端は 130px を空ける。
@@ -17,7 +17,7 @@
 
 ## 3. 映像・アニメーション品質
 - 静止画の切り替え＋2 値の口パク＋画面全体のズームだけで出さない（2026-12-19 確定）。
-- キャラの演技クリップ（例: Buzzy AI の画像からの動画生成）で、感情に合った視線・頭・肩の動きを付ける。口の動き合わせが感情の表情を上書きしないようにする。
+- キャラの演技クリップ（既定: **fal.ai** `kling/v4/flash/image-to-video` 720p、参照静止画は `google/nano-banana-2.1/edit` または `google/nano-banana-3`）で、感情に合った視線・頭・肩の動きを付ける。口の動き合わせが感情の表情を上書きしないようにする。
 - 新しい型や新しい作り方は、全カットを作る前に 1 カットだけ試作して確認する。
 - 伸びている参考（Kevin's English Room「インタビューの姿勢の違い」918,591 再生）は、同じ人物・同じ椅子のまま姿勢だけが段階的に変わり、最後に言葉と体が矛盾する。説明テロップではなく、変化そのものを見せている。
 

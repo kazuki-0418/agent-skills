@@ -9,12 +9,25 @@ from typing import Any, Literal
 
 from ..domains.canpitch_reel import CanpitchReelScriptDraft
 from .manifest import CutI2VSpec, ProductionManifest
+from .providers.constants import (
+    FAL_I2V_MODEL,
+    LEGACY_I2V_MODEL_BUZZY,
+    LEGACY_I2V_MODEL_SEEDANCE,
+    MediaProvider,
+    canonical_media_provider,
+    default_media_provider,
+)
+from .providers.manifest_compat import (
+    default_image_model_for_provider,
+    default_video_model_for_provider,
+    reject_deprecated_provider_for_new_run,
+)
 
 _DEFAULT_SPEC = Path(__file__).resolve().parent.parent / "specs" / "05-reel-production-specs.md"
 
 _SPEC_ANCHORS: tuple[str, ...] = (
     "静止画の切り替え",
-    "Buzzy AI",
+    "fal.ai",
     "1 カットだけ試作",
     "0.5 秒地点にビデオ通話",
     "1080×1920",
@@ -45,7 +58,7 @@ _LIGHTWEIGHT_ONLY = re.compile(
 
 # Source copy must declare character acting / I2V intent (auto-generated prompts do not count).
 _AFFIRMATIVE_I2V_ACTING = re.compile(
-    r"I2V|画像からの動画|Buzzy|演技|視線|肩|首|動き|表情|acting|motion|continuous motion|見せる|"
+    r"I2V|画像からの動画|Buzzy|fal\.ai|Kling|演技|視線|肩|首|動き|表情|acting|motion|continuous motion|見せる|"
     r"頭の動き|視線の動き|肩の動き",
     re.IGNORECASE,
 )
@@ -261,7 +274,7 @@ def _missing_affirmative_i2v_direction(draft: Mapping[str, Any], brief: Mapping[
         if not _source_declares_i2v_acting(visual):
             errors.append(
                 f"beats.{index}.visual_emotion_reason: missing explicit character-motion / I2V acting "
-                "(required Buzzy AI acting clip per spec §3)"
+                "(required fal.ai Kling I2V acting clip per spec §3)"
             )
 
     if picture_drama and not _source_declares_i2v_acting(constraint):
@@ -285,15 +298,29 @@ def _needs_prototype(draft: Mapping[str, Any], brief: Mapping[str, Any] | None) 
     return False
 
 
-def _build_i2v_prompt(beat: Mapping[str, Any], *, cut_index: int) -> tuple[str, str]:
+def _build_i2v_prompt(
+    beat: Mapping[str, Any],
+    *,
+    cut_index: int,
+    provider: str | MediaProvider,
+) -> tuple[str, str]:
     visual = str(beat.get("visual_emotion_reason", "")).strip()
     spoken = str(beat.get("spoken_line", "")).strip()
     motion = (
         f"Acting clip cut {cut_index}: emotion-led gaze, head tilt, and shoulder movement. "
         f"Lip-sync subtle; do not flatten expression. Scene intent: {visual}"
     )
+    provider_value = canonical_media_provider(provider)
+    if provider_value == MediaProvider.SEEDANCE.value:
+        lead = f"Seedance {LEGACY_I2V_MODEL_SEEDANCE} I2V, 9:16, subtle continuous motion from reference still. "
+    elif provider_value == MediaProvider.BUZZY.value:
+        lead = f"Buzzy AI {LEGACY_I2V_MODEL_BUZZY} I2V, 9:16, subtle continuous motion from reference still. "
+    else:
+        lead = (
+            f"fal.ai {FAL_I2V_MODEL} I2V, 9:16, 720p, subtle continuous motion from reference still. "
+        )
     prompt = (
-        "Buzzy AI I2V, 9:16, subtle continuous motion from reference still. "
+        f"{lead}"
         "No readable in-frame text, logos, or UI screens. "
         f"{motion} Dialogue energy: {spoken[:120]}"
     )
@@ -307,9 +334,19 @@ def validate_and_build_manifest(
     spec_profile: Literal["w53_plus", "legacy"] = "w53_plus",
     spec_path: Path | None = None,
     vault_context: Sequence[Mapping[str, str]] | None = None,
+    media_provider: MediaProvider | str | None = None,
+    allow_legacy_media_provider: bool = False,
 ) -> tuple[ProductionManifest | None, list[str]]:
     """Return (manifest, errors). On errors, manifest is None."""
     errors: list[str] = []
+    provider = media_provider or default_media_provider()
+    legacy_err = reject_deprecated_provider_for_new_run(
+        provider, allow_legacy_media_provider=allow_legacy_media_provider
+    )
+    if legacy_err:
+        errors.append(legacy_err)
+        return None, errors
+
     try:
         load_spec_text(spec_path)
     except (OSError, ValueError) as exc:
@@ -348,7 +385,7 @@ def validate_and_build_manifest(
     spoken_lines: list[str] = [script.hook_line]
     motion_notes_list: list[str] = []
     for index, beat in enumerate(script.beats):
-        prompt, motion = _build_i2v_prompt(beat.model_dump(), cut_index=index)
+        prompt, motion = _build_i2v_prompt(beat.model_dump(), cut_index=index, provider=provider)
         motion_notes_list.append(motion)
         cuts.append(
             CutI2VSpec(
@@ -356,7 +393,7 @@ def validate_and_build_manifest(
                 timing_sec=beat.timing_sec,
                 spoken_line=beat.spoken_line,
                 on_screen_text=beat.on_screen_text,
-                buzzy_i2v_prompt=prompt,
+                i2v_prompt=prompt,
                 motion_notes=motion,
                 reference_image_required=True,
                 is_prototype_cut=index == prototype_index,
@@ -376,11 +413,15 @@ def validate_and_build_manifest(
         errors.append("requires_one_cut_prototype but no beats")
         return None, errors
 
+    provider_value = canonical_media_provider(provider)
     visual_rules = str((pre_production_brief or {}).get("visual_rules") or "").strip() or None
     soundscape_raw = (pre_production_brief or {}).get("audio_soundscape")
     audio_soundscape = soundscape_raw if isinstance(soundscape_raw, dict) else None
 
     manifest = ProductionManifest(
+        provider=provider_value,
+        image_model=default_image_model_for_provider(provider_value),
+        video_model=default_video_model_for_provider(provider_value),
         format_type=script.format_type,
         single_voice_id=_DEFAULT_VOICE_ID,
         require_video_call_join_sfx=require_join,
