@@ -24,6 +24,20 @@ _VALID_METRICS = frozenset(
 )
 
 
+class ProductionAudioSoundscape(BaseModel):
+    """Gate 1 soundscape contract: no bare TTS on dead silence."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
+
+    ambient_or_diegetic: BriefText = Field(
+        description="Room tone and/or diegetic SFX (e.g. 0.5s call-join chime), not vacuum TTS",
+    )
+    pre_speech_pause: bool = Field(
+        default=True,
+        description="Intentional breath or pause before the first key spoken line",
+    )
+
+
 class CanpitchReelPreProductionBrief(BaseModel):
     """Production contract for one reel iteration: angle, hypothesis, metric, and guardrails."""
 
@@ -56,6 +70,18 @@ class CanpitchReelPreProductionBrief(BaseModel):
     pre_publish_thresholds: dict[str, Any] | None = Field(
         default=None,
         description="Reserved for マーケ分析部長 before publishing; generator and critic must not invent this",
+    )
+    visual_rules: BriefText | None = Field(
+        default=None,
+        description="Locked wardrobe/hair/setting for I2V cuts (character consistency)",
+    )
+    audio_soundscape: ProductionAudioSoundscape | None = Field(
+        default=None,
+        description="Ambient/diegetic bed and pauses under dialogue (anti vacuum-TTS)",
+    )
+    i2v_long_segment_justified_cut_indices: list[int] = Field(
+        default_factory=list,
+        description="Beat cut_index values allowed to exceed clean I2V trim window (4s+)",
     )
 
     @field_validator("guardrails")

@@ -146,6 +146,10 @@ class FakeRemotionRenderer:
             "has_audio": True,
             "join_chime_peak_db": -12.0 if manifest.require_video_call_join_sfx else None,
             "transcript_path": str(audio_path.with_suffix(".transcript.json")),
+            "mute_first_3s_pass": True,
+            "sound_on_opening_pass": True,
+            "made_with_ai": True,
+            "is_ai_generated": True,
         }
         path.write_bytes(b"FAKE_RENDER_MP4")
         path.with_suffix(".meta.json").write_text(__import__("json").dumps(meta), encoding="utf-8")

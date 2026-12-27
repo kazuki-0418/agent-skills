@@ -13,7 +13,12 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from .cli_support import keyframe_reference_hash
-from .learning_schemas import PostPublishMetrics, ProductionTagsRecord, normalize_skip_rate
+from .learning_schemas import (
+    PostPublishMetrics,
+    ProductionTagsRecord,
+    VisualBreakdown6Items,
+    normalize_skip_rate,
+)
 from .state import ProductionState
 
 HookHoldDiagnosis = Literal["low_hook", "high_hook_low_hold", "winner", "inconclusive"]
@@ -29,6 +34,22 @@ _DEFAULT_VOICE_SPEED = 1.0
 PROTECTED_PLAYBOOKS_DIR = "playbooks"
 PROTECTED_SPEC_FILENAME = "05-reel-production-specs.md"
 
+COMPETITOR_WINNING_PLAYBOOK = "playbooks/canpitch-winning-structures.md"
+COMPETITOR_BREAKDOWN_GLOB = "canpitch-reel-primary-breakdowns-*.md"
+
+_VISUAL_BREAKDOWN_HEADING = re.compile(
+    r"^##\s+Visual breakdown.*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_LEGACY_BREAKDOWN_KEYS = {
+    "pacing": re.compile(r"カット尺|pacing", re.IGNORECASE),
+    "framing_z_axis": re.compile(r"Z\s*軸|framing", re.IGNORECASE),
+    "eyeline_reaction": re.compile(r"視線|eyeline", re.IGNORECASE),
+    "vertical_stack": re.compile(r"縦配置|vertical", re.IGNORECASE),
+    "audio_silence": re.compile(r"音と間|audio", re.IGNORECASE),
+    "emotional_peak": re.compile(r"心が動いた|emotional", re.IGNORECASE),
+}
+
 
 def _path_inside_vault(vault_root: Path, path: Path) -> bool:
     try:
@@ -36,6 +57,126 @@ def _path_inside_vault(vault_root: Path, path: Path) -> bool:
     except (OSError, ValueError, RuntimeError):
         # RuntimeError: cyclic symlink on resolve() (Python 3.11+)
         return False
+
+
+def parse_visual_breakdown_from_note(text: str) -> dict[str, Any] | None:
+    """Parse 6-item breakdown from a winner or competitor note; returns None if absent."""
+    block: str | None = None
+    match = _VISUAL_BREAKDOWN_HEADING.search(text)
+    if match:
+        block = text[match.end() :].split("\n## ", 1)[0]
+    payload: dict[str, str] = {}
+    if block:
+        for line in block.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("- "):
+                continue
+            if ":" not in stripped:
+                continue
+            key_part, _, value = stripped[2:].partition(":")
+            key = key_part.strip()
+            val = value.strip()
+            if key and val:
+                payload[key] = val
+    alias_map = {
+        "pacing": "pacing",
+        "カット尺のリズム": "pacing",
+        "framing_z_axis": "framing_z_axis",
+        "ショットサイズと Z 軸": "framing_z_axis",
+        "eyeline_reaction": "eyeline_reaction",
+        "視線とリアクション": "eyeline_reaction",
+        "vertical_stack": "vertical_stack",
+        "縦配置": "vertical_stack",
+        "audio_silence": "audio_silence",
+        "音と間の設計": "audio_silence",
+        "emotional_peak": "emotional_peak",
+        "視聴者の心が動いた瞬間": "emotional_peak",
+    }
+    normalized: dict[str, str] = {}
+    for raw_key, val in payload.items():
+        field = alias_map.get(raw_key) or alias_map.get(raw_key.split("(")[0].strip())
+        if field:
+            normalized[field] = val
+    if len(normalized) < 6:
+        for field, pattern in _LEGACY_BREAKDOWN_KEYS.items():
+            if field in normalized:
+                continue
+            for line in text.splitlines():
+                if pattern.search(line) and ":" in line:
+                    normalized[field] = line.split(":", 1)[1].strip()
+                    break
+    try:
+        return VisualBreakdown6Items.model_validate(normalized).model_dump()
+    except ValidationError:
+        return None
+
+
+def _extract_competitor_sections(text: str) -> str:
+    """Keep winning / failure / emotional trigger sections for Gate 1 context."""
+    markers = (
+        "成功事例",
+        "失敗パターン",
+        "視聴者の心が動いた瞬間",
+    )
+    chunks: list[str] = []
+    for marker in markers:
+        pattern = re.compile(rf"#{1,3}\s*[^\n]*{re.escape(marker)}[^\n]*\n", re.IGNORECASE)
+        for hit in pattern.finditer(text):
+            start = hit.end()
+            rest = text[start:]
+            end = re.search(r"\n#{1,3}\s", rest)
+            body = rest[: end.start()] if end else rest
+            chunks.append(f"### {marker}\n{body.strip()}\n")
+    return "\n".join(chunks).strip()
+
+
+def load_competitor_research_context(
+    vault_root: Path,
+    *,
+    max_chars: int,
+) -> list[dict[str, str]]:
+    """Bounded competitor visual research for Gate 1 (playbook + latest primary breakdown)."""
+    if max_chars < 1:
+        return []
+    vault_root = vault_root.expanduser().resolve()
+    notes: list[dict[str, str]] = []
+    remaining = max_chars
+
+    def _append(path: Path, kind: str) -> None:
+        nonlocal remaining
+        if remaining <= 0:
+            return
+        if not _path_inside_vault(vault_root, path):
+            return
+        text = _safe_read_utf8(path)
+        if text is None:
+            return
+        excerpt = _extract_competitor_sections(text) or text
+        if len(excerpt) > remaining:
+            excerpt = excerpt[: max(0, remaining - 12)] + "\n…[trimmed]"
+        rel = path.relative_to(vault_root).as_posix()
+        notes.append({"path": rel, "kind": kind, "content": excerpt})
+        remaining = max(0, remaining - len(excerpt))
+
+    playbook = vault_root / COMPETITOR_WINNING_PLAYBOOK
+    if playbook.is_file():
+        _append(playbook, "competitor_playbook")
+
+    research_dir = vault_root / "04-research"
+    if research_dir.is_dir():
+        candidates: list[tuple[float, Path]] = []
+        for path in research_dir.glob(COMPETITOR_BREAKDOWN_GLOB):
+            if not _path_inside_vault(vault_root, path):
+                continue
+            try:
+                candidates.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        if candidates:
+            _append(candidates[0][1], "competitor_breakdown")
+
+    return notes
 
 
 def _safe_read_utf8(path: Path) -> str | None:
@@ -125,6 +266,60 @@ def _duration_from_state(state: ProductionState) -> float | None:
     return total or None
 
 
+def derive_visual_breakdown_from_production(state: ProductionState) -> dict[str, Any]:
+    """Summarize approved brief/draft/manifest into the 6-item vertical directing schema."""
+    draft = state.get("draft") or {}
+    brief = state.get("pre_production_brief") or {}
+    manifest = state.get("production_manifest") or {}
+    beats = [b for b in (draft.get("beats") or []) if isinstance(b, Mapping)]
+    timings = [str(b.get("timing_sec") or "") for b in beats]
+    cut_count = len(manifest.get("cuts") or [])
+    pacing = (
+        f"Beat timings {' → '.join(timings)} ({cut_count} I2V cuts)"
+        if timings
+        else f"{cut_count} I2V cuts"
+    )
+    visual_rules = str(brief.get("visual_rules") or manifest.get("visual_rules") or "").strip()
+    framing_z_axis = (
+        f"9:16 vertical; locked continuity: {visual_rules[:180]}"
+        if visual_rules
+        else f"9:16 vertical I2V; format={manifest.get('format_type') or draft.get('format_type')}"
+    )
+    eyeline_bits = [str(b.get("visual_emotion_reason", ""))[:100] for b in beats if str(b.get("visual_emotion_reason", "")).strip()]
+    eyeline_reaction = eyeline_bits[0] if eyeline_bits else "Gaze and shoulder-led acting beats"
+    ost_samples = [str(b.get("on_screen_text", ""))[:60] for b in beats[:2] if str(b.get("on_screen_text", "")).strip()]
+    vertical_stack = (
+        "9:16 stack: eyes/face upper, subject mid, Remotion captions lower safe zone; "
+        f"overlays: {' | '.join(ost_samples)}"
+        if ost_samples
+        else "9:16 stack: eyes/face upper, subject mid, Remotion captions lower safe zone"
+    )
+    soundscape = brief.get("audio_soundscape")
+    if isinstance(soundscape, Mapping):
+        ambient = str(soundscape.get("ambient_or_diegetic") or "").strip()
+        pause = soundscape.get("pre_speech_pause")
+        audio_silence = f"{ambient}; pre_speech_pause={pause}"
+    else:
+        raw_audio = manifest.get("audio_soundscape")
+        audio_silence = (
+            json.dumps(raw_audio, ensure_ascii=False)
+            if isinstance(raw_audio, dict)
+            else str(raw_audio or "Ambient/diegetic bed and intentional pauses under dialogue")
+        )
+    evidence = str(brief.get("primary_source_evidence") or draft.get("hook_line") or "").strip()
+    emotional_peak = f"Primary-source peak: {evidence[:200]}"
+    return VisualBreakdown6Items.model_validate(
+        {
+            "pacing": pacing,
+            "framing_z_axis": framing_z_axis,
+            "eyeline_reaction": eyeline_reaction,
+            "vertical_stack": vertical_stack,
+            "audio_silence": audio_silence,
+            "emotional_peak": emotional_peak,
+        }
+    ).model_dump()
+
+
 def build_production_tags(
     state: ProductionState,
     *,
@@ -148,6 +343,7 @@ def build_production_tags(
         "winner_log": winner_log or state.get("winner_log"),
         "outcome": state.get("outcome"),
         "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "visual_breakdown": state.get("visual_breakdown"),
     }
     return validate_production_tags(raw)
 
@@ -284,6 +480,13 @@ def compose_winning_recipe(
     body_lines.append("```json")
     body_lines.append(json.dumps(remotion or {"safe_zone": "1080x1920"}, ensure_ascii=False, indent=2))
     body_lines.append("```")
+    breakdown = state.get("visual_breakdown")
+    if breakdown:
+        body_lines.extend(["", "## Visual breakdown (6 items)", ""])
+        for key in VisualBreakdown6Items.model_fields:
+            if breakdown.get(key):
+                body_lines.append(f"- {key}: {breakdown[key]}")
+        body_lines.append("")
     return title, meta, "\n".join(body_lines)
 
 
@@ -520,6 +723,17 @@ def consolidate_production_memory(vault_root: Path) -> dict[str, str]:
     index_lines.extend(["", "## Post-publish diagnosis counts", ""])
     for diag, count in diagnosis_counter.most_common():
         index_lines.append(f"- {diag}: {count}")
+    breakdown_lines = ["", "## Visual breakdown (6-item) samples", ""]
+    breakdown_count = 0
+    for name, text in winners:
+        parsed = parse_visual_breakdown_from_note(text)
+        if not parsed:
+            continue
+        breakdown_count += 1
+        breakdown_lines.append(f"- winners/{name}: pacing={parsed.get('pacing', '')[:40]!r} …")
+    if breakdown_count == 0:
+        breakdown_lines.append("_No 6-item visual_breakdown blocks in recent winners yet._")
+    index_lines.extend(breakdown_lines)
     index_lines.extend(["", "## Source files", ""])
     index_lines.append(f"- mistakes/: {len(mistakes)} recent notes scanned")
     index_lines.append(f"- winners/: {len(winners)} recent notes scanned")

@@ -155,6 +155,30 @@ def _transcript_matches(meta_path: Path | None, expected_lines: list[str]) -> li
     return errors
 
 
+def _verify_publish_readiness_meta(meta: dict[str, Any] | None) -> list[str]:
+    """Gate 4 slop checks: mute-first 3s, sound-on opening, Instagram AI label metadata."""
+    if meta is None:
+        return [
+            "publish metadata sidecar missing (made_with_ai / is_ai_generated / opening checks)"
+        ]
+    errors: list[str] = []
+    if not meta.get("mute_first_3s_pass"):
+        errors.append("mute_first_3s_pass false: opening must show visual movement without relying on sound")
+    if not meta.get("sound_on_opening_pass"):
+        errors.append(
+            "sound_on_opening_pass false: sound-on delivery must not open like a polished ad read"
+        )
+    made = meta.get("made_with_ai")
+    ai_gen = meta.get("is_ai_generated")
+    if made is False:
+        errors.append("made_with_ai explicitly false (contradicts publish AI label readiness)")
+    if ai_gen is False:
+        errors.append("is_ai_generated explicitly false (contradicts publish AI label readiness)")
+    if made is not True and ai_gen is not True:
+        errors.append("made_with_ai / is_ai_generated not verified for Instagram publish readiness")
+    return errors
+
+
 def _verify_keyframe_safe_zones(
     artifact_dir: Path | None,
     keyframe_paths: list[str] | None,
@@ -218,6 +242,9 @@ class MechanicalRenderVerifier:
             errors.append(f"duration out of bounds: {duration}s")
         if not has_audio:
             errors.append("audio stream missing")
+
+        if manifest.get("made_with_ai_required", True):
+            errors.extend(_verify_publish_readiness_meta(meta))
 
         if manifest.get("require_video_call_join_sfx"):
             peak = None

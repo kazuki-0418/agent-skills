@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -50,11 +50,24 @@ _AFFIRMATIVE_I2V_ACTING = re.compile(
     re.IGNORECASE,
 )
 
+# I2V must not bake readable text / UI into generated pixels (Remotion overlays only).
+_I2V_INFRAME_TEXT_UI = re.compile(
+    r"(?:readable|legible|on[-\s]?screen)\s+text|text\s+(?:on|in)\s+(?:screen|frame|video)|"
+    r"映像内(?:に)?(?:文字|テキスト|字幕)(?:を|に)?(?:描画|表示|入れ)|画面内(?:に)?(?:文字|ロゴ)(?:を|に)?(?:描画|表示)|"
+    r"(?:render|draw|show|display|generate|put|add)\s+(?:the\s+)?(?:readable\s+)?(?:text|caption|subtitle|logo|ui|interface)",
+    re.IGNORECASE,
+)
+
 _KNOWN_FORMATS = frozenset({"inner_voice_picture_drama", "solo_pov", "two_person_dialogue"})
 
 _DEFAULT_VOICE_ID = "production-default-voice"
 
 _SAFE_ZONE_SAMPLE_SECONDS = ("0.0", "1.0", "3.0")
+
+MAX_I2V_RETRIES_PER_CUT = 3
+
+_CLEAN_TRIM_PREFERRED_MAX_SEC = 2.5
+_LONG_I2V_TRIM_WARN_SEC = 4.0
 
 
 def default_spec_path() -> Path:
@@ -85,6 +98,135 @@ def _acting_text(beat: Mapping[str, Any]) -> str:
 
 def _source_declares_i2v_acting(text: str) -> bool:
     return bool(_AFFIRMATIVE_I2V_ACTING.search(text))
+
+
+def _parse_timing_duration_sec(timing_sec: str) -> float | None:
+    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", str(timing_sec))]
+    if len(nums) >= 2:
+        return max(nums[1] - nums[0], 0.0)
+    if len(nums) == 1:
+        return nums[0]
+    return None
+
+
+def _check_uniform_mechanical_shot_pacing(beats: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Flag 3+ cuts with identical 3–4s duration and zero variance (AI slop pacing)."""
+    errors: list[str] = []
+    durations: list[float] = []
+    for beat in beats:
+        dur = _parse_timing_duration_sec(str(beat.get("timing_sec", "")))
+        if dur is not None:
+            durations.append(dur)
+    if len(durations) < 3:
+        return errors
+    in_band = [d for d in durations if 3.0 <= d <= 4.0]
+    if len(in_band) < 3:
+        return errors
+    if len(set(round(d, 3) for d in in_band)) == 1:
+        errors.append(
+            "cut-sheet pacing: uniform mechanical shot lengths "
+            f"({in_band[0]:.1f}s × {len(in_band)} cuts, zero variance in 3–4s band)"
+        )
+    return errors
+
+
+def _check_i2v_trim_windows(
+    beats: Sequence[Mapping[str, Any]],
+    brief: Mapping[str, Any] | None,
+) -> list[str]:
+    """Prefer 1.5–2.5s trimmed I2V segments; require justification before 4s+ holds."""
+    errors: list[str] = []
+    justified = {int(i) for i in (brief or {}).get("i2v_long_segment_justified_cut_indices") or []}
+    for index, beat in enumerate(beats):
+        dur = _parse_timing_duration_sec(str(beat.get("timing_sec", "")))
+        if dur is None:
+            continue
+        if dur >= _LONG_I2V_TRIM_WARN_SEC and index not in justified:
+            errors.append(
+                f"beats.{index}.timing_sec: I2V segment {dur:.1f}s exceeds clean trim guidance "
+                f"(prefer {_CLEAN_TRIM_PREFERRED_MAX_SEC}s trimmed before distortion); "
+                "set i2v_long_segment_justified_cut_indices or shorten the beat"
+            )
+    return errors
+
+
+def _check_visual_rules_lock(brief: Mapping[str, Any] | None) -> list[str]:
+    visual = str((brief or {}).get("visual_rules") or "").strip()
+    if len(visual) < 10:
+        return [
+            "pre_production_brief.visual_rules: required locked wardrobe/hair/setting for I2V cuts"
+        ]
+    return []
+
+
+def _check_i2v_no_inframe_text_ui(
+    beats: Sequence[Mapping[str, Any]],
+    motion_notes: Sequence[str],
+) -> list[str]:
+    """Scan only I2V direction (visual + motion), not Remotion overlay captions or spoken dialogue."""
+    errors: list[str] = []
+    for index, beat in enumerate(beats):
+        motion = motion_notes[index] if index < len(motion_notes) else ""
+        blob = f"{_acting_text(beat)} {motion}"
+        if _I2V_INFRAME_TEXT_UI.search(blob):
+            errors.append(
+                f"beats.{index}: I2V must not render readable in-frame text/logos/UI "
+                "(use deterministic Remotion overlays)"
+            )
+    return errors
+
+
+def _check_audio_soundscape(brief: Mapping[str, Any] | None, *, require_join: bool) -> list[str]:
+    errors: list[str] = []
+    soundscape = (brief or {}).get("audio_soundscape")
+    if not isinstance(soundscape, dict):
+        return ["pre_production_brief.audio_soundscape: required (anti vacuum-TTS)"]
+    ambient = str(soundscape.get("ambient_or_diegetic") or "").strip()
+    if len(ambient) < 10:
+        errors.append(
+            "pre_production_brief.audio_soundscape.ambient_or_diegetic: "
+            "require ambient room tone or diegetic SFX"
+        )
+    if soundscape.get("pre_speech_pause") is not True:
+        errors.append(
+            "pre_production_brief.audio_soundscape.pre_speech_pause: "
+            "require intentional breath/pre-key-line pause"
+        )
+    if require_join and "chime" not in ambient.casefold() and "join" not in ambient.casefold() and "通話" not in ambient:
+        errors.append(
+            "pre_production_brief.audio_soundscape: W53+ requires diegetic call-join cue "
+            "(e.g. 0.5s video-call chime) in ambient_or_diegetic"
+        )
+    return errors
+
+
+def _collapse_for_match(text: str) -> str:
+    return re.sub(r"\s+", "", text).casefold()
+
+
+def _check_anti_repetition_and_primary_source(
+    draft: Mapping[str, Any],
+    brief: Mapping[str, Any] | None,
+    vault_context: Sequence[Mapping[str, str]] | None,
+) -> list[str]:
+    errors: list[str] = []
+    evidence = str((brief or {}).get("primary_source_evidence") or "").strip()
+    if len(evidence) < 10:
+        errors.append("pre_production_brief.primary_source_evidence: required primary-source grounding")
+    fmt = str(draft.get("format_type") or "")
+    hook = _collapse_for_match(str(draft.get("hook_line") or ""))
+    for note in vault_context or []:
+        content = note.get("content") or ""
+        path = note.get("path") or ""
+        kind = note.get("kind") or ""
+        if kind not in ("winners", "wiki", "production_memory_index") and not path.startswith("winners/"):
+            continue
+        if fmt and fmt in content and hook and hook in _collapse_for_match(content):
+            errors.append(
+                f"anti-repetition: same format_type={fmt!r} and hook_line as recent vault note {path!r}"
+            )
+            break
+    return errors
 
 
 def _mentions_static_slideshow(draft: Mapping[str, Any]) -> list[str]:
@@ -152,6 +294,7 @@ def _build_i2v_prompt(beat: Mapping[str, Any], *, cut_index: int) -> tuple[str, 
     )
     prompt = (
         "Buzzy AI I2V, 9:16, subtle continuous motion from reference still. "
+        "No readable in-frame text, logos, or UI screens. "
         f"{motion} Dialogue energy: {spoken[:120]}"
     )
     return prompt, motion
@@ -163,6 +306,7 @@ def validate_and_build_manifest(
     pre_production_brief: Mapping[str, Any] | None = None,
     spec_profile: Literal["w53_plus", "legacy"] = "w53_plus",
     spec_path: Path | None = None,
+    vault_context: Sequence[Mapping[str, str]] | None = None,
 ) -> tuple[ProductionManifest | None, list[str]]:
     """Return (manifest, errors). On errors, manifest is None."""
     errors: list[str] = []
@@ -179,6 +323,14 @@ def validate_and_build_manifest(
     errors.extend(_mentions_static_slideshow(enriched))
     errors.extend(_missing_affirmative_i2v_direction(enriched, pre_production_brief))
 
+    beats = list(draft.get("beats") or [])
+    if spec_profile == "w53_plus":
+        errors.extend(_check_uniform_mechanical_shot_pacing(beats))
+        errors.extend(_check_i2v_trim_windows(beats, pre_production_brief))
+        errors.extend(_check_visual_rules_lock(pre_production_brief))
+        errors.extend(_check_audio_soundscape(pre_production_brief, require_join=True))
+        errors.extend(_check_anti_repetition_and_primary_source(draft, pre_production_brief, vault_context))
+
     try:
         script = CanpitchReelScriptDraft.model_validate(draft)
     except Exception as exc:  # pydantic ValidationError
@@ -194,8 +346,10 @@ def validate_and_build_manifest(
 
     cuts: list[CutI2VSpec] = []
     spoken_lines: list[str] = [script.hook_line]
+    motion_notes_list: list[str] = []
     for index, beat in enumerate(script.beats):
         prompt, motion = _build_i2v_prompt(beat.model_dump(), cut_index=index)
+        motion_notes_list.append(motion)
         cuts.append(
             CutI2VSpec(
                 cut_index=index,
@@ -211,9 +365,20 @@ def validate_and_build_manifest(
         spoken_lines.append(beat.spoken_line)
     spoken_lines.append(script.closing_line)
 
+    slop_inframe = _check_i2v_no_inframe_text_ui(
+        [b.model_dump() for b in script.beats],
+        motion_notes_list,
+    )
+    if slop_inframe:
+        return None, slop_inframe
+
     if needs_proto and not cuts:
         errors.append("requires_one_cut_prototype but no beats")
         return None, errors
+
+    visual_rules = str((pre_production_brief or {}).get("visual_rules") or "").strip() or None
+    soundscape_raw = (pre_production_brief or {}).get("audio_soundscape")
+    audio_soundscape = soundscape_raw if isinstance(soundscape_raw, dict) else None
 
     manifest = ProductionManifest(
         format_type=script.format_type,
@@ -221,6 +386,10 @@ def validate_and_build_manifest(
         require_video_call_join_sfx=require_join,
         requires_one_cut_prototype=needs_proto,
         prototype_cut_index=prototype_index,
+        visual_rules=visual_rules,
+        max_i2v_retries_per_cut=MAX_I2V_RETRIES_PER_CUT,
+        audio_soundscape=audio_soundscape,
+        made_with_ai_required=spec_profile == "w53_plus",
         cuts=cuts,
         expected_spoken_lines=spoken_lines,
     )
