@@ -9,6 +9,7 @@ facts go back to research (RETRY_RESEARCH).
 
 from __future__ import annotations
 
+import difflib
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -134,8 +135,12 @@ _REEL_MAX_SEC = 60.0
 _MAX_BEAT_GAP_SEC = 0.5
 # Float subtraction on parsed decimals can nudge an exact half-second gap above 0.5.
 _TIMING_EPS_SEC = 1e-6
-_JACCARD_REPEAT_THRESHOLD = 0.75
+_JACCARD_REPEAT_THRESHOLD = 0.65
+_SEQUENCE_REPEAT_THRESHOLD = 0.80
 _MIN_SURFACE_COMPARE_CHARS = 8
+_JA_SCRIPT = re.compile(
+    r"[\u3040-\u309F\u30A0-\u30FF\uFF66-\uFF9F\u4E00-\u9FFF\u3400-\u4DBF]"
+)
 
 _TIMING_SEC = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*$",
@@ -147,13 +152,12 @@ def _collapse_ws(text: str) -> str:
     return " ".join(_fold(text).split())
 
 
-def _is_pure_ascii_english(text: str) -> bool:
-    folded = _fold(text)
-    return bool(folded) and all(ord(char) < 128 for char in folded)
+def _contains_japanese_script(text: str) -> bool:
+    return bool(_JA_SCRIPT.search(text))
 
 
 def _hook_char_limit(text: str) -> int:
-    return _HOOK_MAX_ASCII_CHARS if _is_pure_ascii_english(text) else _HOOK_MAX_JA_CHARS
+    return _HOOK_MAX_JA_CHARS if _contains_japanese_script(text) else _HOOK_MAX_ASCII_CHARS
 
 
 def _parse_timing_range(value: str) -> tuple[float, float]:
@@ -223,7 +227,62 @@ def _surfaces_too_similar(left: str, right: str) -> bool:
         return True
     if max(len(a), len(b)) < _MIN_SURFACE_COMPARE_CHARS:
         return False
-    return _jaccard_bigram_similarity(a, b) >= _JACCARD_REPEAT_THRESHOLD
+    if _jaccard_bigram_similarity(a, b) >= _JACCARD_REPEAT_THRESHOLD:
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= _SEQUENCE_REPEAT_THRESHOLD
+
+
+def _retry_generate_violations(draft: CanpitchReelScriptDraft) -> list[str]:
+    """All deterministic RETRY_GENERATE checks in one pass (Pydantic stops after the first raise)."""
+    errors: list[str] = []
+
+    closing = _fold(draft.closing_line)
+    if match := _SELF_TALK_ENDING.search(closing):
+        errors.append(
+            f'closing_line: self-talk ending "{match.group()}": tell the viewer what to do and when'
+        )
+    if _APP_NAME.search(closing):
+        errors.append("closing_line: app name must not be spoken: move it to caption_and_app_note")
+
+    for index, beat in enumerate(draft.beats):
+        if _APP_NAME.search(_fold(beat.spoken_line)):
+            errors.append(
+                f"beats.{index}.spoken_line: app name must not be spoken: "
+                "move it to on_screen_text or caption_and_app_note"
+            )
+
+    squeeze = lambda text: re.sub(r"[\W_]+", "", _fold(text))
+    texts = [squeeze(text) for text in iter_prose(draft.model_dump())]
+    forbidden = [word for word in draft.forbidden_words if any(squeeze(word) in text for text in texts)]
+    if forbidden:
+        errors.append(f"forbidden words found: {', '.join(forbidden)}")
+
+    hook = _letters(draft.hook_line)
+    if not hook or not any(hook in _letters(item.excerpt_or_fact) for item in draft.evidence):
+        errors.append("hook_line must be cut from an evidence excerpt without rewording")
+
+    meeting_offers = [text for text in iter_prose(draft.model_dump()) if _offers_meeting_practice(text)]
+    if _offers_meeting_practice(draft.caption_and_app_note, about_app=True):
+        meeting_offers.append(draft.caption_and_app_note)
+    if meeting_offers:
+        quoted = "; ".join(f'"{text}"' for text in dict.fromkeys(meeting_offers))
+        errors.append(f"meeting practice is not available yet, but the draft offers it: {quoted}")
+
+    limit = _hook_char_limit(draft.hook_line)
+    hook_len = len(_collapse_ws(draft.hook_line))
+    if hook_len > limit:
+        kind = "Japanese/mixed" if _contains_japanese_script(draft.hook_line) else "English"
+        errors.append(
+            f"hook_line: {hook_len} characters after normalization exceeds {limit} "
+            f"for a {kind} hook speakable within ~3s"
+        )
+
+    try:
+        _validate_beat_timings([beat.timing_sec for beat in draft.beats])
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    return errors
 
 
 def _wiki_section(content: str, heading: str) -> str | None:
@@ -324,61 +383,10 @@ class CanpitchReelScriptDraft(DraftModel):
         raise ValueError(message)
 
     @model_validator(mode="after")
-    def _closing_speaks_to_the_viewer(self) -> CanpitchReelScriptDraft:
-        text = _fold(self.closing_line)
-        if match := _SELF_TALK_ENDING.search(text):
-            raise ValueError(
-                f'closing_line: self-talk ending "{match.group()}": tell the viewer what to do and when'
-            )
-        if _APP_NAME.search(text):
-            raise ValueError("closing_line: app name must not be spoken: move it to caption_and_app_note")
-        return self
-
-    @model_validator(mode="after")
-    def _reject_forbidden_words(self) -> CanpitchReelScriptDraft:
-        """Replaces the base check, which full-width letters, spaces or punctuation would slip past."""
-        squeeze = lambda text: re.sub(r"[\W_]+", "", _fold(text))
-        texts = [squeeze(text) for text in iter_prose(self.model_dump())]
-        found = [word for word in self.forbidden_words if any(squeeze(word) in text for text in texts)]
-        if found:
-            raise ValueError(f"forbidden words found: {', '.join(found)}")
-        return self
-
-    @model_validator(mode="after")
-    def _hook_is_quoted(self) -> CanpitchReelScriptDraft:
-        hook = _letters(self.hook_line)
-        if not hook or not any(hook in _letters(item.excerpt_or_fact) for item in self.evidence):
-            raise ValueError("hook_line must be cut from an evidence excerpt without rewording")
-        return self
-
-    @model_validator(mode="after")
-    def _meeting_practice_is_not_live(self) -> CanpitchReelScriptDraft:
-        found = [text for text in iter_prose(self.model_dump()) if _offers_meeting_practice(text)]
-        if _offers_meeting_practice(self.caption_and_app_note, about_app=True):
-            found.append(self.caption_and_app_note)
-        if found:
-            quoted = "; ".join(f'"{text}"' for text in dict.fromkeys(found))
-            raise ValueError(f"meeting practice is not available yet, but the draft offers it: {quoted}")
-        return self
-
-    @model_validator(mode="after")
-    def _hook_spoken_density(self) -> CanpitchReelScriptDraft:
-        limit = _hook_char_limit(self.hook_line)
-        length = len(_collapse_ws(self.hook_line))
-        if length > limit:
-            kind = "pure ASCII English" if _is_pure_ascii_english(self.hook_line) else "Japanese/mixed"
-            raise ValueError(
-                f"hook_line: {length} characters after normalization exceeds {limit} "
-                f"for a {kind} hook speakable within ~3s"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _beat_timing_continuity(self) -> CanpitchReelScriptDraft:
-        try:
-            _validate_beat_timings([beat.timing_sec for beat in self.beats])
-        except ValueError as exc:
-            raise ValueError(str(exc)) from exc
+    def _reject_retry_generate_violations(self) -> CanpitchReelScriptDraft:
+        """Replaces the base forbidden-word check and runs every RETRY_GENERATE rule in one pass."""
+        if violations := _retry_generate_violations(self):
+            raise ValueError("; ".join(violations))
         return self
 
     @classmethod
