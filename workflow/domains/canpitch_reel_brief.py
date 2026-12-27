@@ -47,6 +47,12 @@ class CanpitchReelPreProductionBrief(BaseModel):
     format_constraint: BriefText = Field(
         description="Lightweight format rule (e.g. simple text-thought visual skit; no heavy production)",
     )
+    primary_source_evidence: BriefText = Field(
+        description=(
+            "Real primary-source basis for this reel: verbatim SNS quote, lived meeting moment, "
+            "or observed metric—not a generic AI-imagined pain point"
+        ),
+    )
     pre_publish_thresholds: dict[str, Any] | None = Field(
         default=None,
         description="Reserved for マーケ分析部長 before publishing; generator and critic must not invent this",

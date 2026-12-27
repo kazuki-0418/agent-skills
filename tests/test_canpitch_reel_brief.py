@@ -33,7 +33,7 @@ def test_brief_schema_rejects_invalid_payloads(payload):
         CanpitchReelPreProductionBrief.model_validate(payload)
 
 
-@pytest.mark.parametrize("field", ("angle", "hypothesis", "format_constraint"))
+@pytest.mark.parametrize("field", ("angle", "hypothesis", "format_constraint", "primary_source_evidence"))
 @pytest.mark.parametrize("value", ("ab", "   xy   ", "123456789"))
 def test_brief_rejects_short_prose_fields(field, value):
     payload = {**CANPITCH_BRIEF, field: value}
@@ -41,7 +41,7 @@ def test_brief_rejects_short_prose_fields(field, value):
         CanpitchReelPreProductionBrief.model_validate(payload)
 
 
-@pytest.mark.parametrize("field", ("angle", "hypothesis", "format_constraint"))
+@pytest.mark.parametrize("field", ("angle", "hypothesis", "format_constraint", "primary_source_evidence"))
 def test_brief_accepts_ten_character_prose_fields(field):
     payload = {**CANPITCH_BRIEF, field: "a" * 10}
     CanpitchReelPreProductionBrief.model_validate(payload)
@@ -63,7 +63,8 @@ def test_load_brief_from_yaml_example(tmp_path):
         "hypothesis: フックを短く切ると skip_rate_3s が下がる。\n"
         "target_metric: skip_rate_3s\n"
         "guardrails:\n  - 誇張フック禁止\n"
-        "format_constraint: 手元と文字だけの軽量 inner_voice_picture_drama。\n",
+        "format_constraint: 手元と文字だけの軽量 inner_voice_picture_drama。\n"
+        "primary_source_evidence: SNSで当事者が急に振られた会議の苦労を語った一次引用です。\n",
         encoding="utf-8",
     )
     loaded = load_brief_file(example)
@@ -110,6 +111,7 @@ def test_load_brief_frontmatter_with_separator_in_value(tmp_path):
         "target_metric: sends_per_reach\n"
         'guardrails:\n  - "no --- clickbait"\n'
         "format_constraint: inner_voice_picture_drama の軽量ビジュアルのみ。重い演出は使わない。\n"
+        "primary_source_evidence: 前回リールと同じSNSスレの当事者発言をベースにする。\n"
         "---\n"
         "# notes\n"
     )
@@ -117,6 +119,14 @@ def test_load_brief_frontmatter_with_separator_in_value(tmp_path):
     path.write_text(body, encoding="utf-8")
     loaded = load_brief_file(path)
     assert loaded["guardrails"] == ["no --- clickbait"]
+
+
+def test_brief_gate_rejects_missing_primary_source_evidence():
+    incomplete = {k: v for k, v in CANPITCH_BRIEF.items() if k != "primary_source_evidence"}
+    state = initial_state(TASK, pre_production_brief=incomplete, max_retries=0)
+    update = generate_node(state, generator=lambda *_: {}, domain=CANPITCH_REEL_SCRIPT)
+    assert update["needs_human_review"] is True
+    assert "invalid pre_production_brief" in update["human_review_reason"]
 
 
 def test_generator_and_critic_receive_structured_brief():
@@ -145,4 +155,13 @@ def test_generator_and_critic_receive_structured_brief():
     assert result["outcome"] == "PASS"
     assert captured["generator_brief"] == CANPITCH_BRIEF
     assert captured["critic_brief"] == CANPITCH_BRIEF
+    assert captured["generator_brief"]["primary_source_evidence"] == CANPITCH_BRIEF["primary_source_evidence"]
     assert visits(result)[-1] == "critic_review_node"
+
+
+def test_example_brief_yaml_loads_with_primary_source_evidence():
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "workflow/templates/canpitch_reel_brief.example.yaml"
+    loaded = load_brief_file(path)
+    assert len(loaded["primary_source_evidence"].strip()) >= 10

@@ -216,7 +216,8 @@ def obsidian_load_node(
         if reader:
             reader.check()
             notes = reader.find(topic)
-            context = reader.load_context(topic, questions)
+            recent_wiki = 3 if domain.brief_model is not None else 0
+            context = reader.load_context(topic, questions, recent_wiki_count=recent_wiki)
             items = (item for note in notes for item in note.evidence)
             findings, rejected = _screen(items, domain=domain, reader=reader, topic=topic)
             findings = _merge(findings)

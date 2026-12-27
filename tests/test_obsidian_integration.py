@@ -456,6 +456,32 @@ def test_mistakes_guardrails_load_even_when_topic_scores_low_relevance(vault):
     assert "wiki/unrelated.md" not in paths
 
 
+def test_recent_wiki_scripts_append_after_priority_pass(vault, tmp_path):
+    """Newest wiki scripts surface even when topic relevance is zero, after mistakes/agents."""
+    topic = "全く無関係なお題キーワードだけ"
+    put(vault, "wiki/index.md", "# index\n")
+    old = put(vault, "wiki/reel-old.md", "OLD script body for reel one\n")
+    mid = put(vault, "wiki/reel-mid.md", "MID script body for reel two\n")
+    new = put(vault, "wiki/reel-new.md", "NEW script body for reel three\n")
+    latest = put(vault, "wiki/reel-latest.md", "LATEST script body for reel four\n")
+
+    import time
+
+    base = time.time()
+    for path, offset in ((old, 0), (mid, 1), (new, 2), (latest, 3)):
+        os.utime(path, (base + offset, base + offset))
+    put(
+        vault,
+        "mistakes/canpitch-reel-guardrails.md",
+        "---\ntopic: canpitch_reel\n---\nGuardrail note.\n",
+    )
+    paths = [note["path"] for note in VaultReader(vault, max_chars=2_000).load_context(topic, recent_wiki_count=3)]
+    assert "wiki/index.md" not in paths
+    assert "mistakes/canpitch-reel-guardrails.md" in paths
+    recent = [p for p in paths if p.startswith("wiki/reel-")]
+    assert recent == ["wiki/reel-latest.md", "wiki/reel-new.md", "wiki/reel-mid.md"]
+
+
 def test_mistakes_guardrails_survive_tight_budget_behind_failure_logs(vault):
     topic = "英語会議でYesと言ってしまった主人公の心の声リール"
     put(vault, "mistakes/aaa-failure-log.md", f"---\ntopic: {TASK}\n---\n" + ("failure " * 200))

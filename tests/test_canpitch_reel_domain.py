@@ -97,6 +97,14 @@ def test_critic_criteria_include_brief_shareability_and_hook_perspectives():
     assert "0-3 seconds" in criteria
 
 
+def test_critic_criteria_include_anti_ai_slop_checks():
+    criteria = "\n".join(CANPITCH_REEL_SCRIPT.critic_criteria)
+    assert "Primary-source grounding" in criteria
+    assert "primary_source_evidence" in criteria
+    assert "Recent-scripts anti-repetition" in criteria
+    assert "three most recent" in criteria
+
+
 def test_critic_criteria_market_analysis_boundary_is_out_of_scope_for_reviewer():
     criteria = "\n".join(CANPITCH_REEL_SCRIPT.critic_criteria)
     assert "マーケ分析部長" in criteria

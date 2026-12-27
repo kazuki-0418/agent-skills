@@ -10,5 +10,6 @@ guardrails:
   - "spoken_line でアプリ名を読まない"
   - "会議のライブ練習がアプリでできると示唆しない"
 format_constraint: "inner_voice_picture_drama の軽量な文字・手元ビジュアル。アニメーションや重い演出は使わない。"
+primary_source_evidence: "X投稿で「会議で突然意見を求められてYesしか出ず、あとから本音が浮かぶ」当事者の一次声。"
 # Optional: マーケ分析部長が公開前に埋める。generator / critic は値を作らない。
 pre_publish_thresholds: null
