@@ -58,6 +58,25 @@ _I2V_INFRAME_TEXT_UI = re.compile(
     re.IGNORECASE,
 )
 
+# Logo/UI/watermark staged inside generated frames (visual direction only — not overlay captions).
+_I2V_INFRAME_VISUAL_ARTIFACT: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"(?:laptop|screen|monitor|phone|display|pc).{0,60}\b(?:logo|watermark|ui|interface)\b",
+        r"\b(?:logo|watermark|app\s+ui|ui\s+screen)\b.{0,50}(?:on[-\s]?screen|in[-\s]?frame|in the shot|visible)",
+        r"(?:show|display|visible).{0,40}\b(?:logo|watermark|ui|interface)\b",
+        r"(?:画面|映像|PC|ノート|モニター).{0,50}(?:ロゴ|UI|インターフェース|透かし)",
+        r"(?:ロゴ|UI|透かし).{0,24}(?:が|を)?(?:映|見え|表示)",
+        r"(?:画面内|映像内).{0,40}(?:ロゴ|UI|文字|テキスト|字幕|インターフェース|透かし)",
+    )
+)
+
+
+def _visual_i2v_inframe_violation(text: str) -> bool:
+    if _I2V_INFRAME_TEXT_UI.search(text):
+        return True
+    return any(pat.search(text) for pat in _I2V_INFRAME_VISUAL_ARTIFACT)
+
 _KNOWN_FORMATS = frozenset({"inner_voice_picture_drama", "solo_pov", "two_person_dialogue"})
 
 _DEFAULT_VOICE_ID = "production-default-voice"
@@ -168,7 +187,7 @@ def _check_i2v_no_inframe_text_ui(
     for index, beat in enumerate(beats):
         motion = motion_notes[index] if index < len(motion_notes) else ""
         blob = f"{_acting_text(beat)} {motion}"
-        if _I2V_INFRAME_TEXT_UI.search(blob):
+        if _visual_i2v_inframe_violation(blob):
             errors.append(
                 f"beats.{index}: I2V must not render readable in-frame text/logos/UI "
                 "(use deterministic Remotion overlays)"

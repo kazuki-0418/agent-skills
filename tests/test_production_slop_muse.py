@@ -106,6 +106,23 @@ def test_gate1_allows_spoken_line_mentioning_interface_without_i2v_text():
     assert manifest is not None
 
 
+def test_gate1_rejects_visual_direction_staging_logo_in_frame():
+    bad = reel_with(
+        beats=[
+            {
+                **REEL["beats"][0],
+                "visual_emotion_reason": "ノートPCの画面に会社ロゴが映る。視線と肩の演技。",
+            },
+            REEL["beats"][1],
+        ]
+    )
+    manifest, errors = validate_and_build_manifest(
+        bad, pre_production_brief=_brief(), spec_profile="w53_plus"
+    )
+    assert manifest is None
+    assert any("in-frame" in e.lower() or "Remotion" in e for e in errors)
+
+
 def test_gate1_rejects_i2v_inframe_text_request():
     bad = reel_with(
         beats=[
