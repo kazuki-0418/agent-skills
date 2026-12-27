@@ -176,20 +176,33 @@ class VaultReader:
         notes. One note may use a third of the budget, so a huge one cannot crowd out the rest.
         """
         searches = [topic, *queries]
-        ranked: list[tuple[int, float, VaultNote]] = []
+        ranked: list[tuple[tuple, VaultNote]] = []
+        mistakes_total = 0
         for kind in ("wiki", "agents", "playbooks", "mistakes"):
             for note in self.notes(kind):
                 score = _relevance(note, searches)
-                if kind in ("wiki", "mistakes") and score < _MIN_RELEVANCE:
+                if kind == "wiki" and score < _MIN_RELEVANCE:
                     continue
                 own = kind == "wiki" and note.covers(topic)
                 priority = 0 if own else {"agents": 1, "playbooks": 2, "mistakes": 3, "wiki": 4}[kind]
-                ranked.append((priority, -score, note))
-        ranked.sort(key=lambda item: item[:2])  # stable, so ties stay in path order
+                # Mistakes are guardrails: never rank them below each other by topic relevance.
+                order = (priority, note.path) if kind == "mistakes" else (priority, -score, note.path)
+                ranked.append((order, note))
+                if kind == "mistakes":
+                    mistakes_total += 1
+        ranked.sort(key=lambda item: item[0])
 
         context, remaining = [], self.max_chars
-        for _, _, note in ranked:
-            content = _trim(note.body.strip(), min(remaining, max(self.max_chars // 3, 1)))
+        mistakes_left = mistakes_total
+        per_note_cap = max(self.max_chars // 3, 1)
+        for _, note in ranked:
+            if note.kind == "mistakes":
+                # Split the remaining budget across all mistakes so one failure log cannot hide guardrails.
+                limit = min(remaining, per_note_cap, max(remaining // mistakes_left, 1))
+                mistakes_left -= 1
+            else:
+                limit = min(remaining, per_note_cap)
+            content = _trim(note.body.strip(), limit)
             if content:
                 context.append({"path": note.path, "kind": note.kind, "content": content})
                 remaining -= len(content)
