@@ -21,6 +21,7 @@ from ._critic import (
     CriticError,
     CriticReview,
     CriticReviewer,
+    consume_cli_metadata,
     find_speculation,
     parse_review,
 )
@@ -86,12 +87,16 @@ def _brief_gate(state: WorkflowState, domain: DomainSpec, node: str) -> dict[str
 
 
 def _go(state: WorkflowState, node: str, target: Route, detail: str, **update: Any) -> dict[str, Any]:
-    event = {
+    event: dict[str, Any] = {
         "node": node,
         "next": target,
         "retry_count": update.get("retry_count", state.get("retry_count", 0)),
         "detail": detail,
     }
+    if cli_meta := consume_cli_metadata():
+        for key in ("usage", "total_cost_usd", "duration_ms"):
+            if key in cli_meta:
+                event[key] = cli_meta[key]
     return {**update, "next_node": target, "history": [event]}
 
 

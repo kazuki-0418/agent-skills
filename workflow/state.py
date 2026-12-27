@@ -41,11 +41,14 @@ class Failure(TypedDict):
     missing: list[str]
 
 
-class HistoryEvent(TypedDict):
+class HistoryEvent(TypedDict, total=False):
     node: str
     next: Route
     retry_count: int
     detail: str
+    usage: Any
+    total_cost_usd: float
+    duration_ms: int
 
 
 class WorkflowState(TypedDict, total=False):
