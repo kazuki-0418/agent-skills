@@ -57,6 +57,16 @@ class Critic(Protocol):
     ) -> CriticReview: ...
 
 
+def _filter_vault_context(
+    notes: Sequence[Mapping[str, str]], allowed_kinds: tuple[str, ...] | None
+) -> list[Mapping[str, str]]:
+    """Return vault notes for one node. ``None`` keeps every kind (backward compatible)."""
+    if allowed_kinds is None:
+        return list(notes)
+    allowed = set(allowed_kinds)
+    return [note for note in notes if note.get("kind") in allowed]
+
+
 def _brief_gate(state: WorkflowState, domain: DomainSpec, node: str) -> dict[str, Any] | None:
     """Block generate when a domain requires a valid structured brief."""
     if domain.brief_model is None:
@@ -297,7 +307,11 @@ def generate_node(
 ) -> dict[str, Any]:
     if blocked := _brief_gate(state, domain, "generate_node"):
         return blocked
-    draft = (generator or ClaudeCodeGenerator())(state, domain)
+    gen_state: WorkflowState = state
+    if domain.generator_context_kinds is not None:
+        filtered = _filter_vault_context(state.get("vault_context", []), domain.generator_context_kinds)
+        gen_state = {**state, "vault_context": filtered}
+    draft = (generator or ClaudeCodeGenerator())(gen_state, domain)
     return _go(
         state, "generate_node", "validate_schema_node", "draft generated", draft=draft, schema_valid=False
     )
@@ -376,7 +390,9 @@ def critic_review_node(
             "evidence": state.get("evidence", []),
             "draft": state.get("draft"),
             "domain_criteria": domain.critic_criteria,
-            "vault_notes": state.get("vault_context", []),
+            "vault_notes": _filter_vault_context(
+                state.get("vault_context", []), domain.critic_context_kinds
+            ),
             "pre_production_brief": state.get("pre_production_brief"),
         },
     )
