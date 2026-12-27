@@ -186,6 +186,8 @@ def test_forbidden_phrase_inside_a_verbatim_excerpt_is_the_sources_own():
         "会議の前にこの資料を読んどきましょう",
         "会議の前にこの資料を読んどきたい",
         "要点を読んどこ",
+        "次の会議までにこの一言を言っときます",
+        "会議までにやっときましょう",
     ],
 )
 def test_self_talk_closing_regenerates(line):
