@@ -233,6 +233,8 @@ class DomainSpec:
     generation_guidelines: str
     critic_criteria: tuple[str, ...]  # added to the generic rubric in SKILL.md
     brief_model: type[BaseModel] | None = None  # when set, pre_production_brief is required before generate
+    generator_context_kinds: tuple[str, ...] | None = None  # None: all vault_context notes reach the generator
+    critic_context_kinds: tuple[str, ...] | None = None  # None: all vault_context notes reach the critic
 
     def check_draft(self, draft: Any, collected: Sequence[Evidence] | None = None) -> list[DraftIssue]:
         """Return every problem found; empty means valid.

@@ -233,6 +233,8 @@ CANPITCH_REEL_SCRIPT = DomainSpec(
     name="canpitch reel script",
     draft_model=CanpitchReelScriptDraft,
     brief_model=CanpitchReelPreProductionBrief,
+    generator_context_kinds=("agents", "playbooks"),
+    critic_context_kinds=("agents", "mistakes", "wiki"),
     research_guidelines=(
         "Find first-hand posts by people who struggle with English at work: X, Instagram, forums, reviews. "
         "Copy each post verbatim as the excerpt, in its original language, with the URL of the post itself. "
