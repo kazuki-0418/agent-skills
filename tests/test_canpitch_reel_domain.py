@@ -176,6 +176,16 @@ def test_forbidden_phrase_inside_a_verbatim_excerpt_is_the_sources_own():
         "この一言を用意しておく、次の会議で。",
         "この一言、メモしとこ",
         "この一言を覚えとく。",
+        "次の会議の前に練習しときます",
+        "次の会議の前に練習しときましょう",
+        "次の会議の前に練習しときたい",
+        "この一言を覚えときます",
+        "この一言を覚えときましょう",
+        "この一言を覚えときたい",
+        "会議の前にこの資料を読んどきます",
+        "会議の前にこの資料を読んどきましょう",
+        "会議の前にこの資料を読んどきたい",
+        "要点を読んどこ",
     ],
 )
 def test_self_talk_closing_regenerates(line):
@@ -190,6 +200,8 @@ def test_self_talk_closing_regenerates(line):
         "Next time you can pitch an idea, say this first.",
         "黙ったままにしておくなよ。次はこの一言を返して。",
         "黙ったままにしておくなね。次はこの一言を返して。",
+        "この一言はしとくなよ。次の会議でそのまま出して。",
+        "覚えておいて。次の会議で声に出してみて。",
     ],
 )
 def test_direct_closing_is_accepted(line):
