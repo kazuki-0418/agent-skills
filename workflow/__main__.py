@@ -187,20 +187,23 @@ def main(argv: list[str] | None = None) -> int:
                 from .production import build_production_graph, initial_production_state
                 from .production.runner import exit_code_for_state, run_production_graph
 
+                prod_thread = run_config
+                prod_thread_id: str | None = None
+                if prod_thread and checkpointer is not None:
+                    prod_thread_id = prod_thread["configurable"]["thread_id"] + ":production"
+                    prod_thread = {
+                        "configurable": {
+                            **prod_thread["configurable"],
+                            "thread_id": prod_thread_id,
+                        }
+                    }
                 prod_fresh = initial_production_state(
                     draft=state["draft"],
                     artifact_dir=args.production_artifact_dir,
                     pre_production_brief=state.get("pre_production_brief"),
                     spec_profile=args.production_spec_profile,
+                    thread_id=prod_thread_id,
                 )
-                prod_thread = run_config
-                if prod_thread and checkpointer is not None:
-                    prod_thread = {
-                        "configurable": {
-                            **prod_thread["configurable"],
-                            "thread_id": prod_thread["configurable"]["thread_id"] + ":production",
-                        }
-                    }
                 prod_graph = build_production_graph(vault=args.vault, checkpointer=checkpointer)
                 prod_state, prod_waiting = run_production_graph(
                     prod_graph,

@@ -89,7 +89,7 @@ class VaultWriter:
         self.root = Path(root).expanduser()
 
     def check(self) -> None:
-        check_access(self.root, (WIKI, MISTAKES, WINNERS), os.W_OK | os.X_OK)
+        check_access(self.root, (WIKI, MISTAKES), os.W_OK | os.X_OK)
 
     def write_note(
         self,

@@ -42,8 +42,6 @@ def production_vault_load_node(
     update: dict[str, Any] = {"next_node": "production_spec_gate_node"}
     detail = "no vault configured"
     try:
-        if writer:
-            writer.check()
         if reader:
             reader.check()
             topic = production_topic(state)
@@ -89,7 +87,7 @@ def production_obsidian_write_node(
             update["gate2_winner_log"] = gate2_path
             winner_paths.append(gate2_path)
             details.append(f"logged gate2 winner {gate2_path}")
-        except (VaultError, OSError, ValueError) as exc:
+        except (VaultError, OSError, ValueError, AttributeError, TypeError) as exc:
             msg = f"could not log gate2 winner: {exc}"
             warnings.append(msg)
             details.append(msg)
@@ -101,7 +99,7 @@ def production_obsidian_write_node(
             primary_winner = gate4_path
             winner_paths.append(gate4_path)
             details.append(f"logged gate4 winner {gate4_path}")
-        except (VaultError, OSError, ValueError) as exc:
+        except (VaultError, OSError, ValueError, AttributeError, TypeError) as exc:
             msg = f"could not log gate4 winner: {exc}"
             warnings.append(msg)
             details.append(msg)
@@ -120,7 +118,7 @@ def production_obsidian_write_node(
             )
             update["production_tags"] = tags
             details.append("saved production_tags sidecar")
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
             msg = f"could not save production_tags: {exc}"
             warnings.append(msg)
             details.append(msg)

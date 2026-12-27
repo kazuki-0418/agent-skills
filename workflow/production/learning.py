@@ -26,6 +26,31 @@ _DEFAULT_VOICE_SPEED = 1.0
 PROTECTED_SPEC_PATHS = frozenset({"playbooks", "05-reel-production-specs.md"})
 
 
+def _path_inside_vault(vault_root: Path, path: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(vault_root.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _safe_read_utf8(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _load_production_tags_file(path: Path) -> dict[str, Any] | None:
+    text = _safe_read_utf8(path)
+    if text is None:
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _iso_week_id(draft: Mapping[str, Any], brief: Mapping[str, Any] | None) -> str:
     if brief and brief.get("week_id"):
         return str(brief["week_id"])
@@ -45,11 +70,14 @@ def _hook_archetype(draft: Mapping[str, Any]) -> str:
 
 def _has_on_screen_hook_text(draft: Mapping[str, Any]) -> bool:
     hook = str(draft.get("hook_line") or "").strip()
-    if draft.get("beats"):
-        first = draft["beats"][0]
-        ost = str(first.get("on_screen_text") or "").strip()
-        return bool(ost and ost != hook)
-    return False
+    beats = draft.get("beats") or []
+    if not beats:
+        return False
+    first = beats[0]
+    if not isinstance(first, Mapping):
+        return False
+    ost = str(first.get("on_screen_text") or "").strip()
+    return bool(ost and ost != hook)
 
 
 def _ending_cta_type(draft: Mapping[str, Any]) -> str:
@@ -73,7 +101,7 @@ def _duration_from_state(state: ProductionState) -> float | None:
         if meta_path.is_file():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                if meta.get("duration_sec") is not None:
+                if isinstance(meta, dict) and meta.get("duration_sec") is not None:
                     return float(meta["duration_sec"])
             except (OSError, json.JSONDecodeError, TypeError, ValueError):
                 pass
@@ -164,7 +192,9 @@ def _remotion_meta(state: ProductionState) -> dict[str, Any]:
     meta_path = (artifact / rel).with_suffix(".meta.json")
     if meta_path.is_file():
         try:
-            return json.loads(meta_path.read_text(encoding="utf-8"))
+            parsed = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
         except (OSError, json.JSONDecodeError):
             return {}
     return {}
@@ -295,22 +325,24 @@ def join_metrics_with_tags(
     vault_root: Path,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    metrics_raw = metrics_path.read_text(encoding="utf-8")
+    metrics = json.loads(metrics_raw)
+    if not isinstance(metrics, dict):
+        raise ValueError("metrics JSON must be an object")
     tag_dir = vault_root / "state" / "production-tags"
     if not tag_dir.is_dir():
         raise FileNotFoundError(f"no production-tags in {vault_root}")
-    candidates = sorted(tag_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    key = str(run_id or metrics.get("run_id") or "").strip()
+    if not key:
+        raise ValueError("run_id required in metrics JSON or --run-id")
     tags: dict[str, Any] | None = None
-    key = run_id or metrics.get("run_id")
-    for path in candidates:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if key and data.get("run_id") == key:
+    for path in sorted(tag_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        data = _load_production_tags_file(path)
+        if data and data.get("run_id") == key:
             tags = data
             break
-    if tags is None and candidates:
-        tags = json.loads(candidates[0].read_text(encoding="utf-8"))
     if tags is None:
-        raise FileNotFoundError("no production_tags record to join")
+        raise FileNotFoundError(f"no production_tags record for run_id {key!r}")
 
     diagnosis = diagnose_hook_vs_hold(tags, metrics)
     record = {
@@ -496,9 +528,11 @@ def _assert_protected_unchanged(before: Mapping[Path, str]) -> None:
 
 def load_distilled_memory_context(vault_root: Path, *, max_chars: int = 4000) -> list[dict[str, str]]:
     index = vault_root / "state" / "production-memory-index.md"
-    if not index.is_file():
+    if not index.is_file() or not _path_inside_vault(vault_root, index):
         return []
-    text = index.read_text(encoding="utf-8")
+    text = _safe_read_utf8(index)
+    if text is None:
+        return []
     if len(text) > max_chars:
         text = text[: max_chars - 20] + "\n…[trimmed]"
     return [
@@ -517,8 +551,12 @@ def load_winners_context(vault_root: Path, topic: str, *, limit: int = 3, max_ch
     notes: list[tuple[float, dict[str, str]]] = []
     topic_norm = topic.casefold()
     for path in folder.glob("*.md"):
+        if not _path_inside_vault(vault_root, path):
+            continue
+        text = _safe_read_utf8(path)
+        if text is None:
+            continue
         try:
-            text = path.read_text(encoding="utf-8")
             mtime = path.stat().st_mtime
         except OSError:
             continue
