@@ -23,7 +23,7 @@ SKIP_WINNER_MAX = 0.605
 SKIP_LOW_HOOK_MIN = 0.70
 HOLD_RATIO_WEAK = 0.40
 
-_I2V_MODEL = "buzzy-ai-i2v"
+from .providers.constants import FAL_I2V_MODEL, default_media_provider
 _DEFAULT_VOICE_SPEED = 1.0
 
 PROTECTED_PLAYBOOKS_DIR = "playbooks"
@@ -143,6 +143,10 @@ def build_production_tags(
         "hook_archetype": _hook_archetype(draft),
         "has_on_screen_hook_text": _has_on_screen_hook_text(draft),
         "duration_sec": duration,
+        "provider": manifest.get("provider") or default_media_provider().value,
+        "image_model": manifest.get("image_model"),
+        "video_model": manifest.get("video_model"),
+        "i2v_cut_count": len(manifest.get("cuts") or []),
         "buzzy_cut_count": len(manifest.get("cuts") or []),
         "ending_cta_type": _ending_cta_type(draft),
         "winner_log": winner_log or state.get("winner_log"),
@@ -240,8 +244,9 @@ def compose_winning_recipe(
             {
                 "cut_index": idx,
                 "timing_sec": cut.get("timing_sec"),
-                "buzzy_i2v_prompt": cut.get("buzzy_i2v_prompt"),
-                "model": _I2V_MODEL,
+                "i2v_prompt": cut.get("i2v_prompt") or cut.get("buzzy_i2v_prompt"),
+                "buzzy_i2v_prompt": cut.get("buzzy_i2v_prompt") or cut.get("i2v_prompt"),
+                "model": manifest.get("video_model") or FAL_I2V_MODEL,
                 "reference_hash": ref_hash,
                 "motion_notes": cut.get("motion_notes"),
             }
@@ -264,7 +269,9 @@ def compose_winning_recipe(
         f"- hook_line: {hook}",
         f"- single_voice_id: {manifest.get('single_voice_id')}",
         f"- voice_speed: {_DEFAULT_VOICE_SPEED}",
-        f"- buzzy_model: {_I2V_MODEL}",
+        f"- provider: {manifest.get('provider')}",
+        f"- image_model: {manifest.get('image_model')}",
+        f"- video_model: {manifest.get('video_model') or FAL_I2V_MODEL}",
         f"- join_sfx_peak_db: {remotion.get('join_chime_peak_db')}",
         f"- require_video_call_join_sfx: {manifest.get('require_video_call_join_sfx')}",
         f"- remotion safe_zone_1080x1920: {manifest.get('safe_zone_1080x1920', True)}",
@@ -277,7 +284,7 @@ def compose_winning_recipe(
     for spec in cut_specs:
         body_lines.append(f"### Cut {spec['cut_index']}")
         body_lines.append(f"- reference_hash: `{spec['reference_hash']}`")
-        body_lines.append(f"- prompt: {spec['buzzy_i2v_prompt']}")
+        body_lines.append(f"- prompt: {spec.get('i2v_prompt') or spec.get('buzzy_i2v_prompt')}")
         body_lines.append(f"- motion_notes: {spec['motion_notes']}")
         body_lines.append("")
     body_lines.append("## Remotion caption / safe-zone metadata")

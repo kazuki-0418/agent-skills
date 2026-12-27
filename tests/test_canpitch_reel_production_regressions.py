@@ -19,6 +19,7 @@ from workflow.production.executors import FakeI2VGenerator, ProductionExecutors,
 from workflow.production.idempotency import IdempotencyCache
 from workflow.production.nodes import paid_generation_node
 from workflow.production.qa import MechanicalRenderVerifier
+from workflow.production.providers.constants import FAL_I2V_MODEL
 from workflow.production.spec_rules import load_spec_text, validate_and_build_manifest
 
 
@@ -42,18 +43,18 @@ def test_keyframe_bytes_change_idempotency_key(tmp_path):
     assert h1 != h2
     cache = IdempotencyCache(art / "idem")
     key1 = cache.paid_key(
-        operation="buzzy_i2v",
-        model="buzzy-ai-i2v",
+        operation="fal_i2v",
+        model=FAL_I2V_MODEL,
         prompt="p",
         reference_hash=h1,
-        params={"cut_index": 0},
+        params={"cut_index": 0, "provider": "fal.ai"},
     )
     key2 = cache.paid_key(
-        operation="buzzy_i2v",
-        model="buzzy-ai-i2v",
+        operation="fal_i2v",
+        model=FAL_I2V_MODEL,
         prompt="p",
         reference_hash=h2,
-        params={"cut_index": 0},
+        params={"cut_index": 0, "provider": "fal.ai"},
     )
     assert key1 != key2
 
@@ -70,11 +71,15 @@ def test_cache_before_charge_survives_simulated_crash(tmp_path):
     cut = manifest.cuts[0]
     ref = keyframe_reference_hash(art, ["keyframe_cut_0.json"], 0)
     key = cache.paid_key(
-        operation="buzzy_i2v",
-        model="buzzy-ai-i2v",
-        prompt=cut.buzzy_i2v_prompt,
+        operation="fal_i2v",
+        model=manifest.video_model,
+        prompt=cut.i2v_prompt,
         reference_hash=ref,
-        params={"timing_sec": cut.timing_sec, "cut_index": 0},
+        params={
+            "timing_sec": cut.timing_sec,
+            "cut_index": 0,
+            "provider": manifest.provider,
+        },
     )
     clip = art / "cut_0_i2v.mp4"
     clip.write_bytes(b"FAKE_I2V_MP4")

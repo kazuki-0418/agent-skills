@@ -13,6 +13,8 @@ from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard
 from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache
 from .manifest import ProductionManifest
+from .providers.constants import FAL_I2V_MODEL
+from .providers.manifest_compat import coerce_production_manifest
 from .qa import MechanicalRenderVerifier, RenderVerifier
 from .cli_support import keyframe_reference_hash, parse_gate_resume
 from .spec_rules import validate_and_build_manifest
@@ -169,7 +171,9 @@ def cheap_stage_prep_node(
     """Prepare keyframes and 1-cut prototype only — no interrupt here."""
     node = "cheap_stage_prep_node"
     ex = executors or default_fake_executors()
-    manifest = ProductionManifest.model_validate(state["production_manifest"])
+    manifest = ProductionManifest.model_validate(
+        coerce_production_manifest(state["production_manifest"])
+    )
     root = Path(state["artifact_dir"])
     root.mkdir(parents=True, exist_ok=True)
 
@@ -229,7 +233,9 @@ def paid_generation_node(
         }
 
     ex = executors or default_fake_executors()
-    manifest = ProductionManifest.model_validate(state["production_manifest"])
+    manifest = ProductionManifest.model_validate(
+        coerce_production_manifest(state["production_manifest"])
+    )
     root = Path(state["artifact_dir"])
     cache = IdempotencyCache(root / "idempotency")
     budget = BudgetGuard(
@@ -266,11 +272,15 @@ def paid_generation_node(
         for cut in manifest.cuts:
             ref_hash = keyframe_reference_hash(root, keyframe_paths, cut.cut_index)
             key = cache.paid_key(
-                operation="buzzy_i2v",
-                model="buzzy-ai-i2v",
-                prompt=cut.buzzy_i2v_prompt,
+                operation="fal_i2v",
+                model=manifest.video_model or FAL_I2V_MODEL,
+                prompt=cut.i2v_prompt,
                 reference_hash=ref_hash,
-                params={"timing_sec": cut.timing_sec, "cut_index": cut.cut_index},
+                params={
+                    "timing_sec": cut.timing_sec,
+                    "cut_index": cut.cut_index,
+                    "provider": manifest.provider,
+                },
             )
             try:
                 rel = _run_paid(

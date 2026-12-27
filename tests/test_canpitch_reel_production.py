@@ -17,6 +17,7 @@ from workflow.production.executors import FakeI2VGenerator, ProductionExecutors,
 from workflow.production.idempotency import IdempotencyCache
 from workflow.production.nodes import paid_generation_node
 from workflow.production.qa import AlwaysFailVerifier
+from workflow.production.providers.constants import FAL_I2V_MODEL
 from workflow.production.spec_rules import validate_and_build_manifest
 
 HOOK = REEL["hook_line"]
@@ -103,7 +104,9 @@ def test_gate1_emits_valid_per_cut_manifest():
     assert manifest is not None
     assert len(manifest.cuts) == 2
     assert manifest.cuts[0].is_prototype_cut is True
-    assert "Buzzy AI I2V" in manifest.cuts[0].buzzy_i2v_prompt
+    assert manifest.provider == "fal.ai"
+    assert manifest.video_model == FAL_I2V_MODEL
+    assert FAL_I2V_MODEL in manifest.cuts[0].i2v_prompt
     assert manifest.require_video_call_join_sfx is True
 
 
@@ -137,20 +140,20 @@ def test_gate2_interrupt_resumes_without_duplicating_paid_i2v(tmp_path):
 def test_gate3_idempotency_cache_prevents_duplicate_paid_calls(tmp_path):
     cache = IdempotencyCache(tmp_path / "idem")
     key = cache.paid_key(
-        operation="buzzy_i2v",
-        model="buzzy",
+        operation="fal_i2v",
+        model=FAL_I2V_MODEL,
         prompt="same",
         reference_hash="ref1",
-        params={"cut_index": 0},
+        params={"cut_index": 0, "provider": "fal.ai"},
     )
     cache.put_completed(key, "cut_0_i2v.mp4")
     assert cache.get(key) == "cut_0_i2v.mp4"
     key2 = cache.paid_key(
-        operation="buzzy_i2v",
-        model="buzzy",
+        operation="fal_i2v",
+        model=FAL_I2V_MODEL,
         prompt="same",
         reference_hash="ref1",
-        params={"cut_index": 0},
+        params={"cut_index": 0, "provider": "fal.ai"},
     )
     assert key == key2
 

@@ -222,7 +222,7 @@ python -m workflow.production --draft-json draft.json --brief workflow/templates
   --artifact-dir artifacts/w53-01 --checkpoint-db checkpoints.sqlite --thread-id w53-prod --resume true
 ```
 
-`--checkpoint-db` は Gate 2/4 の `interrupt()` 再開に必須。`--resume` / `--production-resume` は `Command(resume=…)` 用（`true` または `{"approved":true}`; `{"approved":false}` は却下）。`--vault` を付けると script パイプラインと同じ `mistakes/` に制作失敗を書き、Gate 2/4 承認時は `winners/` に再現パラメータを書き、完了時は `state/production-tags/` に tags サイドカーを保存する。次回実行時は `mistakes/`・`winners/` と（あれば）`state/production-memory-index.md` を読み戻す。公開後は `python -m workflow.production --join-metrics metrics.json --vault …` で tags と実測を結合し、`--consolidate --vault …` でオフライン蒸留（`playbooks/` と `05-reel-production-specs.md` は自動更新しない）。課金 API は executor 注入で差し替え可能。`pytest` は fake executor のみでオフライン。
+`--checkpoint-db` は Gate 2/4 の `interrupt()` 再開に必須。`--resume` / `--production-resume` は `Command(resume=…)` 用（`true` または `{"approved":true}`; `{"approved":false}` は却下）。`--vault` を付けると script パイプラインと同じ `mistakes/` に制作失敗を書き、Gate 2/4 承認時は `winners/` に再現パラメータを書き、完了時は `state/production-tags/` に tags サイドカーを保存する。次回実行時は `mistakes/`・`winners/` と（あれば）`state/production-memory-index.md` を読み戻す。公開後は `python -m workflow.production --join-metrics metrics.json --vault …` で tags と実測を結合し、`--consolidate --vault …` でオフライン蒸留（`playbooks/` と `05-reel-production-specs.md` は自動更新しない）。課金 API は executor 注入で差し替え可能。既定の画像／I2V は **fal.ai**（`workflow/production/providers/`: Nano Banana + Kling 4.0 Flash、`FAL_KEY`、Queue `queue.fal.run`）。`pytest` は fake executor のみでオフライン。
 
 ## ドメインを差し替える
 

@@ -96,7 +96,8 @@ def test_gate2_and_gate4_winners_and_read_back(vault, tmp_path):
     assert len(winners) >= 2
     gate2_text = (vault / result["gate2_winner_log"]).read_text(encoding="utf-8")
     assert "Gate 2" in gate2_text
-    assert "buzzy_i2v_prompt" in gate2_text.lower() or "Per-cut I2V" in gate2_text
+    assert "Per-cut I2V" in gate2_text
+    assert "fal.ai" in gate2_text or "video_model" in gate2_text
     gate4_text = (vault / result["winner_log"]).read_text(encoding="utf-8")
     assert "Gate 4" in gate4_text
 
@@ -115,6 +116,8 @@ def test_production_tags_emitted(vault, tmp_path):
     assert tags.get("thread_id") == "thread-learning-1"
     assert tags.get("format_type") == REEL["format_type"]
     assert tags.get("buzzy_cut_count") == 2
+    assert tags.get("i2v_cut_count") == 2
+    assert tags.get("provider") == "fal.ai"
     tag_dir = vault / "state" / "production-tags"
     assert list(tag_dir.glob("*.json"))
     assert any(tags["run_id"] in p.read_text(encoding="utf-8") for p in tag_dir.glob("*.json"))
