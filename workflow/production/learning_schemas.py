@@ -1,0 +1,71 @@
+"""Validated shapes for production_tags and post-publish metrics."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def normalize_skip_rate(value: float) -> float:
+    """Return skip_rate in 0..1 fraction."""
+    if value < 0 or value > 100:
+        raise ValueError("skip_rate must be between 0 and 1, or 0 and 100 (percent)")
+    if value > 1.0:
+        return value / 100.0
+    return float(value)
+
+
+class PostPublishMetrics(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    run_id: str | None = None
+    views: int = Field(ge=0)
+    skip_rate: float
+    avg_watch_sec: float | None = Field(default=None, ge=0)
+    saves: int | None = Field(default=None, ge=0)
+    duration_sec: float | None = Field(default=None, ge=0)
+
+    @field_validator("skip_rate")
+    @classmethod
+    def _skip_in_range(cls, value: float) -> float:
+        normalize_skip_rate(value)
+        return value
+
+    @field_validator("views", mode="before")
+    @classmethod
+    def _views_int(cls, value: Any) -> int:
+        if isinstance(value, bool):
+            raise ValueError("views must be a non-negative integer")
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("views must be a non-negative integer") from exc
+
+    def skip_rate_fraction(self) -> float:
+        return normalize_skip_rate(self.skip_rate)
+
+
+class ProductionTagsRecord(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    run_id: str = Field(min_length=1)
+    thread_id: str | None = None
+    week_id: str | None = None
+    format_type: str | None = None
+    hook_archetype: str | None = None
+    has_on_screen_hook_text: bool = False
+    duration_sec: float | None = Field(default=None, ge=0)
+    buzzy_cut_count: int = Field(default=0, ge=0)
+    ending_cta_type: str | None = None
+    winner_log: str | None = None
+    outcome: str | None = None
+    recorded_at: str | None = None
+
+    @field_validator("buzzy_cut_count", mode="before")
+    @classmethod
+    def _cut_count(cls, value: Any) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("buzzy_cut_count must be a non-negative integer") from exc

@@ -5,11 +5,22 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from integrations.obsidian import VaultError, VaultWriter
+from pathlib import Path
+
+from integrations.obsidian import VaultError, VaultReader, VaultWriter
 
 from ..notes import compose_failure
 from ..state import Failure
+from .learning import (
+    build_production_tags,
+    compose_winning_recipe,
+    load_distilled_memory_context,
+    load_winners_context,
+    persist_production_tags,
+)
 from .state import ProductionFailure, ProductionState
+
+_CONTEXT_TRIM_SUFFIX = "\n…[trimmed]"
 
 
 def production_topic(state: ProductionState) -> str:
@@ -74,6 +85,93 @@ def log_production_failures_to_vault(
     resolved = state.get("outcome") == "PASS"
     title, meta, body = compose_production_failure(state, failures, resolved=resolved)
     return writer.log_failure(title, meta, body)
+
+
+def _context_priority(note: dict[str, str]) -> tuple[int, str]:
+    kind = note.get("kind") or ""
+    if kind == "production_memory_index":
+        return (0, note.get("path", ""))
+    if kind == "winners":
+        return (1, note.get("path", ""))
+    if kind == "agents":
+        return (2, note.get("path", ""))
+    if kind == "playbooks":
+        return (3, note.get("path", ""))
+    if kind == "wiki":
+        return (4, note.get("path", ""))
+    if kind == "mistakes":
+        return (5, note.get("path", ""))
+    return (6, note.get("path", ""))
+
+
+def trim_vault_context_to_budget(notes: list[dict[str, str]], max_chars: int) -> list[dict[str, str]]:
+    """Keep high-priority notes (distilled index, winners) and trim/drop lower-priority items."""
+    if max_chars < 1:
+        return []
+    working = [dict(note) for note in sorted(notes, key=_context_priority)]
+
+    def total_chars() -> int:
+        return sum(len(note.get("content", "")) for note in working)
+
+    while working and total_chars() > max_chars:
+        low = working[-1]
+        content = low.get("content", "")
+        overflow = total_chars() - max_chars
+        if len(content) > overflow + 40:
+            new_len = len(content) - overflow
+            low["content"] = content[: max(0, new_len - len(_CONTEXT_TRIM_SUFFIX))] + _CONTEXT_TRIM_SUFFIX
+        else:
+            working.pop()
+    return working
+
+
+def load_production_vault_context(
+    vault_root: Path,
+    reader: VaultReader,
+    topic: str,
+) -> list[dict[str, str]]:
+    """mistakes/ via reader plus distilled memory index and recent winners/, capped at ``reader.max_chars``."""
+    max_chars = reader.max_chars
+    index_budget = min(4_000, max(500, max_chars // 5))
+    winners_budget = min(6_000, max(500, max_chars // 4))
+
+    prioritized: list[dict[str, str]] = []
+    prioritized.extend(load_distilled_memory_context(vault_root, max_chars=index_budget))
+    prioritized.extend(load_winners_context(vault_root, topic, limit=3, max_chars=winners_budget))
+
+    reserved = sum(len(note.get("content", "")) for note in prioritized)
+    base_budget = max(1, max_chars - reserved)
+    narrowed = VaultReader(reader.root, max_chars=base_budget)
+    base = list(narrowed.load_context(topic, []))
+
+    merged = trim_vault_context_to_budget([*prioritized, *base], max_chars)
+    return merged
+
+
+def log_winning_recipe_to_vault(
+    state: ProductionState,
+    writer: VaultWriter,
+    *,
+    gate: int,
+    thread_id: str | None = None,
+) -> str:
+    if gate not in (2, 4):
+        raise ValueError("gate must be 2 or 4")
+    title, meta, body = compose_winning_recipe(state, gate=gate, thread_id=thread_id)  # type: ignore[arg-type]
+    return writer.log_winner(title, meta, body)
+
+
+def save_production_tags_for_run(
+    state: ProductionState,
+    *,
+    vault_root: Path | None,
+    thread_id: str | None = None,
+    winner_log: str | None = None,
+) -> dict[str, Any]:
+    tags = build_production_tags(state, thread_id=thread_id, winner_log=winner_log)
+    artifact = Path(state["artifact_dir"]) if state.get("artifact_dir") else None
+    persist_production_tags(tags, vault_root=vault_root, artifact_dir=artifact)
+    return tags
 
 
 def make_production_failure(

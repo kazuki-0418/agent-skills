@@ -52,6 +52,7 @@ class ProductionState(TypedDict, total=False):
     spec_path: str | None
     spec_profile: Literal["w53_plus", "legacy"]
     run_id: str
+    thread_id: str | None
     topic: str
     task: str
 
@@ -60,6 +61,13 @@ class ProductionState(TypedDict, total=False):
     failures: Annotated[list[ProductionFailure], operator.add]
     failure_log: str | None
     vault_error: str | None
+    vault_write_warnings: list[str]
+
+    # Positive episodic memory (winners/)
+    winner_log: str | None
+    winner_logs: list[str]
+    gate2_winner_log: str | None
+    production_tags: dict[str, Any] | None
 
     # Gate 1
     production_manifest: dict[str, Any] | None
@@ -105,6 +113,7 @@ def initial_production_state(
     max_credits: float = 500.0,
     per_cut_retry_limit: int = 2,
     run_id: str | None = None,
+    thread_id: str | None = None,
 ) -> ProductionState:
     if not draft:
         raise ValueError("draft is required for production")
@@ -117,12 +126,18 @@ def initial_production_state(
         spec_path=spec_path,
         spec_profile=spec_profile,
         run_id=(run_id or "").strip() or str(uuid4()),
+        thread_id=thread_id,
         topic=title,
         task="canpitch_reel production",
         vault_context=[],
         failures=[],
         failure_log=None,
         vault_error=None,
+        vault_write_warnings=[],
+        winner_log=None,
+        winner_logs=[],
+        gate2_winner_log=None,
+        production_tags=None,
         production_manifest=None,
         gate1_errors=[],
         keyframe_paths=[],
