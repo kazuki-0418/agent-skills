@@ -47,7 +47,7 @@ def production_vault_load_node(
             topic = production_topic(state)
             update["vault_context"] = load_production_vault_context(reader.root, reader, topic)
             detail = f"loaded {len(update['vault_context'])} vault note(s) for {topic!r}"
-    except (VaultError, OSError) as exc:
+    except (VaultError, OSError, RuntimeError) as exc:
         update["vault_error"] = str(exc)
         detail = f"vault load warning: {exc}"
     return {**update, **_hist(state, node, detail)}

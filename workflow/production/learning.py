@@ -33,7 +33,8 @@ PROTECTED_SPEC_FILENAME = "05-reel-production-specs.md"
 def _path_inside_vault(vault_root: Path, path: Path) -> bool:
     try:
         return path.resolve().is_relative_to(vault_root.resolve())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
+        # RuntimeError: cyclic symlink on resolve() (Python 3.11+)
         return False
 
 

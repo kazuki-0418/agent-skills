@@ -166,6 +166,22 @@ def test_diagnose_low_hook():
     assert diagnose_hook_vs_hold(tags, {"views": 200, "skip_rate": 0.85}) == "low_hook"
 
 
+def test_load_winners_skips_symlink_loop(vault):
+    winners = vault / "winners"
+    winners.mkdir(parents=True, exist_ok=True)
+    a = winners / "loop-a.md"
+    b = winners / "loop-b.md"
+    try:
+        a.symlink_to(b)
+        b.symlink_to(a)
+    except OSError:
+        pytest.skip("symlinks not supported in test environment")
+
+    from workflow.production.learning import load_winners_context
+
+    assert load_winners_context(vault, REEL["title"]) == []
+
+
 def test_load_winners_skips_non_utf8_and_outside_symlinks(vault, tmp_path):
     (vault / "winners").mkdir(parents=True, exist_ok=True)
     (vault / "winners" / "good.md").write_text("---\ntopic: t\n---\n# winner\n", encoding="utf-8")
