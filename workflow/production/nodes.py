@@ -14,7 +14,7 @@ from integrations.obsidian import VaultError, VaultReader, VaultWriter
 from .audio_cues import produce_edit_spec_audio_cues
 from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard, FalBudgetExceededError
 from .executors import ProductionExecutors, default_fake_executors
-from .idempotency import IdempotencyCache
+from .idempotency import IdempotencyCache, normalized_hash
 from .idempotency_keys import resolve_i2v_cached_artifact
 from .editing_specs import export_remotion_timeline_props
 from .manifest import ProductionManifest
@@ -239,6 +239,33 @@ def cheap_stage_approval_node(state: ProductionState) -> dict[str, Any]:
         "next_node": "paid_generation_node",
         **_hist(state, node, "cheap stage approved"),
     }
+
+
+def remotion_render_cache_key(
+    cache: IdempotencyCache,
+    manifest: ProductionManifest,
+    *,
+    voice_rel: str,
+    cut_paths: list[str],
+    audio_mix_meta: list[dict[str, Any]],
+) -> str:
+    edit_hash = ""
+    if manifest.edit_spec is not None:
+        edit_hash = normalized_hash(manifest.edit_spec.model_dump(mode="json"))
+    audio_paths = sorted(
+        str(t.get("artifact_path") or "") for t in audio_mix_meta if t.get("artifact_path")
+    )
+    return cache.paid_key(
+        operation="remotion_render",
+        model="remotion",
+        prompt=manifest.format_type,
+        reference_hash=voice_rel,
+        params={
+            "cuts": cut_paths,
+            "edit_spec_hash": edit_hash,
+            "audio_mix_paths": audio_paths,
+        },
+    )
 
 
 def paid_generation_node(
@@ -502,12 +529,12 @@ def paid_generation_node(
         remotion_timeline = (
             export_remotion_timeline_props(manifest) if manifest.edit_spec is not None else None
         )
-        render_key = cache.paid_key(
-            operation="remotion_render",
-            model="remotion",
-            prompt=manifest.format_type,
-            reference_hash=voice_rel,
-            params={"cuts": cut_paths},
+        render_key = remotion_render_cache_key(
+            cache,
+            manifest,
+            voice_rel=voice_rel,
+            cut_paths=cut_paths,
+            audio_mix_meta=audio_mix_meta,
         )
         render_rel = _run_paid(
             cache_key=render_key,

@@ -48,7 +48,9 @@ class HookTriad(BaseModel):
             ("audio_hook", "audio", self.audio_hook),
         )
         for field_name, expected, point in pairs:
-            if point.channel is not None and point.channel != expected:
+            if point.channel is None:
+                raise ValueError(f"{field_name}.channel is required ({expected!r})")
+            if point.channel != expected:
                 raise ValueError(f"{field_name}.channel must be {expected!r}")
         return self
 

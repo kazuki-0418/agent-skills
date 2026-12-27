@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from conftest import CANPITCH_BRIEF
 from test_canpitch_reel_domain import REEL
@@ -33,7 +34,7 @@ from workflow.production.manifest import ProductionManifest
 from workflow.production.providers.constants import FAL_SFX_MODEL, FAL_V2A_MODEL
 from workflow.production.providers.cost import estimate_edit_spec_audio_usd
 from workflow.production.executors import default_fake_executors
-from workflow.production.nodes import paid_generation_node, post_render_qa_node
+from workflow.production.nodes import paid_generation_node, post_render_qa_node, remotion_render_cache_key
 from workflow.production.providers.fal_adapter import (
     FalPricingEstimateResult,
     FalQueueAdapter,
@@ -359,6 +360,101 @@ def test_silencedetect_parser_and_extended_silence_fail():
     errors = check_no_extended_silence(intervals, max_silence_sec=1.0)
     assert len(errors) == 1
     assert "1.25" in errors[0]
+
+
+def test_gate4_fails_when_audio_tracks_sidecar_missing(tmp_path: Path):
+    manifest = _manifest_with_layers().model_dump()
+    errors = check_required_sfx_present(manifest, None)
+    assert any("audio_tracks sidecar absent" in e for e in errors)
+    assert any("video_call_join" in e for e in errors)
+    assert any("office_room" in e for e in errors)
+
+    manifest_v2a = _manifest_with_layers()
+    manifest_v2a.edit_spec.cuts[0].require_video_sync_sfx = True
+    errors_v2a = check_required_sfx_present(manifest_v2a.model_dump(), None)
+    assert any("mirelo_v2a_cut_0" in e for e in errors_v2a)
+
+
+def test_gate4_requires_mirelo_track_in_sidecar():
+    manifest = _manifest_with_layers()
+    manifest.edit_spec.cuts[0].require_video_sync_sfx = True
+    manifest_dict = manifest.model_dump()
+    tracks = [{"cue_id": "video_call_join"}, {"cue_id": "office_room"}]
+    errors = check_required_sfx_present(manifest_dict, tracks)
+    assert any("mirelo_v2a_cut_0" in e for e in errors)
+    tracks.append({"cue_id": "mirelo_v2a_cut_0"})
+    assert check_required_sfx_present(manifest_dict, tracks) == []
+
+
+def test_remotion_render_cache_key_includes_edit_spec_and_audio_mix(tmp_path: Path):
+    cache = IdempotencyCache(tmp_path / "idem")
+    manifest = _manifest_with_layers()
+    base = remotion_render_cache_key(
+        cache,
+        manifest,
+        voice_rel="voice_track.mp3",
+        cut_paths=["a.mp4", "b.mp4"],
+        audio_mix_meta=[
+            {"cue_id": "video_call_join", "artifact_path": "audio/join.wav"},
+        ],
+    )
+    other = manifest.model_copy(deep=True)
+    other.edit_spec.audio_cues[0].prompt = "different chime"
+    changed = remotion_render_cache_key(
+        cache,
+        other,
+        voice_rel="voice_track.mp3",
+        cut_paths=["a.mp4", "b.mp4"],
+        audio_mix_meta=[
+            {"cue_id": "video_call_join", "artifact_path": "audio/join.wav"},
+        ],
+    )
+    assert base != changed
+    path_variant = remotion_render_cache_key(
+        cache,
+        manifest,
+        voice_rel="voice_track.mp3",
+        cut_paths=["a.mp4", "b.mp4"],
+        audio_mix_meta=[
+            {"cue_id": "video_call_join", "artifact_path": "audio/join2.wav"},
+        ],
+    )
+    assert base != path_variant
+
+
+def test_build_production_graph_forwards_fal_adapter():
+    from functools import partial
+    from unittest.mock import patch
+
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from workflow.production import graph as graph_mod
+    from workflow.production.nodes import paid_generation_node
+
+    adapter = FalQueueAdapter(api_key="k")
+    captured: list[tuple] = []
+
+    def capture_partial(func, *args, **kwargs):
+        captured.append((func, kwargs))
+        return partial(func, *args, **kwargs)
+
+    with patch.object(graph_mod, "partial", side_effect=capture_partial):
+        graph_mod.build_production_graph(
+            executors=default_fake_executors(),
+            fal_adapter=adapter,
+            checkpointer=MemorySaver(),
+        )
+    paid = [kw for func, kw in captured if func is paid_generation_node]
+    assert paid and paid[0].get("fal_adapter") is adapter
+
+
+def test_hook_triad_requires_explicit_channels():
+    with pytest.raises(ValidationError, match="visual_hook.channel is required"):
+        HookTriad(
+            visual_hook=RetentionPoint(at_sec=0.0),
+            text_hook=RetentionPoint(at_sec=0.2, channel="text"),
+            audio_hook=RetentionPoint(at_sec=0.4, channel="audio"),
+        )
 
 
 def test_gate4_mute_and_missing_join_sfx():

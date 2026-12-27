@@ -204,6 +204,29 @@ def _cue_near_join_window(cue: dict[str, Any]) -> bool:
     return abs(start - JOIN_SFX_TARGET_SEC) <= JOIN_SFX_WINDOW_SEC
 
 
+def _edit_spec_requires_audio_tracks(spec_data: dict[str, Any]) -> bool:
+    if spec_data.get("audio_cues"):
+        return True
+    for cut in spec_data.get("cuts") or []:
+        if isinstance(cut, dict) and cut.get("require_video_sync_sfx"):
+            return True
+    return False
+
+
+def _required_edit_spec_audio_cue_ids(spec_data: dict[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for cue in spec_data.get("audio_cues") or []:
+        if isinstance(cue, dict):
+            cue_id = str(cue.get("cue_id") or "")
+            if cue_id:
+                ids.append(cue_id)
+    for cut in spec_data.get("cuts") or []:
+        if isinstance(cut, dict) and cut.get("require_video_sync_sfx"):
+            idx = cut.get("cut_index")
+            ids.append(f"mirelo_v2a_cut_{idx}")
+    return ids
+
+
 def check_required_sfx_present(
     manifest: dict[str, Any],
     audio_tracks: list[dict[str, Any]] | None,
@@ -211,7 +234,7 @@ def check_required_sfx_present(
     edit_spec: EditSpec | dict[str, Any] | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    tracks = list(audio_tracks or [])
+    tracks = list(audio_tracks or []) if audio_tracks is not None else []
     cues: list[dict[str, Any]] = []
     spec_data: dict[str, Any] | None = None
     if edit_spec is not None:
@@ -224,6 +247,9 @@ def check_required_sfx_present(
     # Legacy manifests (no edit_spec) rely on peak metering unless mix metadata is supplied.
     if spec_data is None and audio_tracks is None:
         return []
+
+    requires_mix_meta = spec_data is not None and _edit_spec_requires_audio_tracks(spec_data)
+    required_ids = _required_edit_spec_audio_cue_ids(spec_data) if spec_data else []
 
     if manifest.get("require_video_call_join_sfx"):
         join_aliases = {"video_call_join", "join_sfx", "video-call-join"}
@@ -247,15 +273,20 @@ def check_required_sfx_present(
                 "(require_video_call_join_sfx)"
             )
 
-    if audio_tracks is not None:
+    if requires_mix_meta and audio_tracks is None:
+        for cue_id in required_ids:
+            errors.append(
+                f"edit_spec audio cue {cue_id!r} missing from rendered audio mix metadata "
+                "(audio_tracks sidecar absent)"
+            )
+    elif audio_tracks is not None:
         rendered_ids = {
             str(tr.get("cue_id") or tr.get("cueId") or "")
             for tr in tracks
             if tr.get("cue_id") or tr.get("cueId")
         }
-        for cue in cues:
-            cue_id = str(cue.get("cue_id") or "")
-            if cue_id and cue_id not in rendered_ids:
+        for cue_id in required_ids:
+            if cue_id not in rendered_ids:
                 errors.append(
                     f"edit_spec audio cue {cue_id!r} missing from rendered audio mix metadata"
                 )

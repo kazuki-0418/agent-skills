@@ -12,6 +12,7 @@ from langgraph.graph.state import CompiledStateGraph
 from integrations.obsidian import DEFAULT_MAX_CHARS, VaultReader, VaultWriter
 
 from .executors import ProductionExecutors
+from .providers.fal_adapter import FalQueueAdapter
 from .nodes import (
     cheap_stage_approval_node,
     cheap_stage_prep_node,
@@ -32,6 +33,7 @@ def build_production_graph(
     *,
     executors: ProductionExecutors | None = None,
     verifier: RenderVerifier | None = None,
+    fal_adapter: FalQueueAdapter | None = None,
     vault: str | Path | None = None,
     context_chars: int = DEFAULT_MAX_CHARS,
     checkpointer: Any = None,
@@ -53,7 +55,7 @@ def build_production_graph(
     graph.add_node("cheap_stage_approval_node", cheap_stage_approval_node)
     graph.add_node(
         "paid_generation_node",
-        partial(paid_generation_node, executors=executors),
+        partial(paid_generation_node, executors=executors, fal_adapter=fal_adapter),
     )
     graph.add_node(
         "post_render_qa_node",
