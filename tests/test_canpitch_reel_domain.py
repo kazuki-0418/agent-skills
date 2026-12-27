@@ -192,6 +192,8 @@ def test_forbidden_phrase_inside_a_verbatim_excerpt_is_the_sources_own():
         "泳いときたい",
         "なさっときます",
         "ひっぱっときます",
+        "とっときます",
+        "メモっときます",
     ],
 )
 def test_self_talk_closing_regenerates(line):
@@ -215,6 +217,8 @@ def test_self_talk_closing_regenerates(line):
         "ぱっときます。次はこの一言を返して。",
         "次の会議でぐっときます。声に出してみて。",
         "ぐいときます。次の会議でそのまま出して。",
+        "会議ですっときます。次の会議で声に出してみて。",
+        "この一言、すっときます。次はそのまま出して。",
     ],
 )
 def test_direct_closing_is_accepted(line):
