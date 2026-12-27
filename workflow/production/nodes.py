@@ -11,10 +11,12 @@ from pydantic import ValidationError
 
 from integrations.obsidian import VaultError, VaultReader, VaultWriter
 
+from .audio_cues import produce_edit_spec_audio_cues
 from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard, FalBudgetExceededError
 from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache
 from .idempotency_keys import resolve_i2v_cached_artifact
+from .editing_specs import export_remotion_timeline_props
 from .manifest import ProductionManifest
 from .providers.fal_adapter import (
     FalQueueAdapter,
@@ -483,6 +485,23 @@ def paid_generation_node(
             ),
         )
 
+        cut_paths_by_index = {
+            idx: root / rel for idx, rel in ((c.cut_index, cut_results.get(c.cut_index)) for c in manifest.cuts) if rel
+        }
+        audio_mix_meta: list[dict[str, Any]] = []
+        if manifest.edit_spec is not None:
+            audio_mix_meta = produce_edit_spec_audio_cues(
+                manifest,
+                artifact_dir=root,
+                cache=cache,
+                budget=budget,
+                fal_adapter=fal_adapter,
+                cut_paths_by_index=cut_paths_by_index,
+            )
+
+        remotion_timeline = (
+            export_remotion_timeline_props(manifest) if manifest.edit_spec is not None else None
+        )
         render_key = cache.paid_key(
             operation="remotion_render",
             model="remotion",
@@ -499,6 +518,8 @@ def paid_generation_node(
                 cut_paths=[root / p for p in cut_paths],
                 audio_path=root / voice_rel,
                 artifact_dir=root,
+                audio_mix=audio_mix_meta,
+                remotion_timeline=remotion_timeline,
             ),
         )
     except BudgetExceededError as exc:

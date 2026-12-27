@@ -139,6 +139,7 @@ def parse_ffmpeg_silencedetect(
     stderr: str,
     *,
     threshold_db: float = DEFAULT_SILENCE_THRESHOLD_DB,
+    file_duration_sec: float | None = None,
 ) -> list[tuple[float, float, float]]:
     """Parse ffmpeg silencedetect lines into ``(start_sec, end_sec, duration_sec)`` tuples."""
     del threshold_db  # threshold is set on the ffmpeg filter; parser is stderr-only.
@@ -159,6 +160,14 @@ def parse_ffmpeg_silencedetect(
             duration = float(end_match.group(2))
             start_sec = starts.pop(max(starts))
             intervals.append((start_sec, end_sec, duration))
+    if starts and file_duration_sec is not None:
+        for start_sec in starts.values():
+            duration = max(0.0, file_duration_sec - start_sec)
+            if duration > 0:
+                intervals.append((start_sec, file_duration_sec, duration))
+    elif starts and file_duration_sec is None:
+        for start_sec in starts.values():
+            intervals.append((start_sec, start_sec, 0.0))
     return intervals
 
 
@@ -238,15 +247,18 @@ def check_required_sfx_present(
                 "(require_video_call_join_sfx)"
             )
 
-    rendered_ids = {
-        str(tr.get("cue_id") or tr.get("cueId") or "")
-        for tr in tracks
-        if tr.get("cue_id") or tr.get("cueId")
-    }
-    for cue in cues:
-        cue_id = str(cue.get("cue_id") or "")
-        if cue_id and cue_id not in rendered_ids:
-            errors.append(f"edit_spec audio cue {cue_id!r} missing from rendered audio mix metadata")
+    if audio_tracks is not None:
+        rendered_ids = {
+            str(tr.get("cue_id") or tr.get("cueId") or "")
+            for tr in tracks
+            if tr.get("cue_id") or tr.get("cueId")
+        }
+        for cue in cues:
+            cue_id = str(cue.get("cue_id") or "")
+            if cue_id and cue_id not in rendered_ids:
+                errors.append(
+                    f"edit_spec audio cue {cue_id!r} missing from rendered audio mix metadata"
+                )
     return errors
 
 
@@ -423,9 +435,15 @@ class MechanicalRenderVerifier:
                     check=False,
                     timeout=90,
                 )
-                silence_intervals = parse_ffmpeg_silencedetect(proc.stderr)
-            except (subprocess.SubprocessError, OSError):
-                pass
+                silence_intervals = parse_ffmpeg_silencedetect(
+                    proc.stderr, file_duration_sec=duration
+                )
+                if proc.returncode not in (0, None) and not silence_intervals:
+                    errors.append(
+                        f"silencedetect failed for edit_spec render (exit {proc.returncode})"
+                    )
+            except (subprocess.SubprocessError, OSError) as exc:
+                errors.append(f"silencedetect could not run for edit_spec render: {exc}")
         errors.extend(check_no_extended_silence(silence_intervals))
 
         if manifest.get("require_video_call_join_sfx"):

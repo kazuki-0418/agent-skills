@@ -6,6 +6,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .providers.constants import FAL_SFX_MAX_DURATION_SEC
+
 NonBlank = Annotated[str, Field(min_length=1)]
 
 TEMPO_BAND_SEC: dict[str, tuple[float, float]] = {
@@ -37,6 +39,18 @@ class HookTriad(BaseModel):
     visual_hook: RetentionPoint
     text_hook: RetentionPoint
     audio_hook: RetentionPoint
+
+    @model_validator(mode="after")
+    def _triad_channels(self) -> HookTriad:
+        pairs = (
+            ("visual_hook", "visual", self.visual_hook),
+            ("text_hook", "text", self.text_hook),
+            ("audio_hook", "audio", self.audio_hook),
+        )
+        for field_name, expected, point in pairs:
+            if point.channel is not None and point.channel != expected:
+                raise ValueError(f"{field_name}.channel must be {expected!r}")
+        return self
 
 
 class RetentionSegment(BaseModel):
@@ -142,6 +156,16 @@ class AudioCueSpec(BaseModel):
     gain_db: float
     model_hint: AudioModelHint | None = None
 
+    @model_validator(mode="after")
+    def _elevenlabs_duration_cap(self) -> AudioCueSpec:
+        uses_elevenlabs = self.model_hint in (None, "elevenlabs_sfx_v3")
+        if uses_elevenlabs and self.duration_sec > FAL_SFX_MAX_DURATION_SEC:
+            raise ValueError(
+                f"duration_sec {self.duration_sec} exceeds ElevenLabs SFX max "
+                f"{FAL_SFX_MAX_DURATION_SEC}s"
+            )
+        return self
+
 
 class EditSpec(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
@@ -159,11 +183,66 @@ def _collect_retention_change_times(plan: RetentionPlan) -> list[float]:
     ]
     for seg in plan.segments:
         times.append(seg.start_sec)
+        times.append(seg.end_sec)
         for pt in seg.points:
             times.append(pt.at_sec)
-            if pt.channel is not None:
-                times.append(pt.at_sec)
     return sorted(set(times))
+
+
+def validate_edit_spec_alignment(
+    edit_spec: EditSpec | None,
+    *,
+    cut_indexes: list[int],
+) -> list[str]:
+    if edit_spec is None:
+        return []
+    errors: list[str] = []
+    expected = sorted(set(cut_indexes))
+    got = sorted(c.cut_index for c in edit_spec.cuts)
+    if got != expected:
+        errors.append(
+            f"edit_spec.cuts indexes {got} must match manifest cuts {expected} "
+            f"(one edit row per cut, unique indexes)"
+        )
+    if len(edit_spec.cuts) != len(expected):
+        errors.append(
+            f"edit_spec must have exactly {len(expected)} cut row(s), got {len(edit_spec.cuts)}"
+        )
+    return errors
+
+
+_REQUIRED_SEGMENT_ORDER: tuple[RetentionSegmentKind, ...] = ("hook", "body", "payoff", "cta")
+
+
+def _validate_retention_segment_structure(plan: RetentionPlan) -> list[str]:
+    errors: list[str] = []
+    by_kind: dict[str, list[RetentionSegment]] = {}
+    for seg in plan.segments:
+        by_kind.setdefault(seg.kind, []).append(seg)
+    for kind in _REQUIRED_SEGMENT_ORDER:
+        if kind not in by_kind:
+            errors.append(f"retention_plan missing required {kind!r} segment")
+        elif len(by_kind[kind]) != 1:
+            errors.append(f"retention_plan must have exactly one {kind!r} segment")
+    ordered = sorted(plan.segments, key=lambda s: s.start_sec)
+    if [s.kind for s in ordered] != list(_REQUIRED_SEGMENT_ORDER):
+        errors.append(
+            "retention_plan segments must appear in chronological order: "
+            "hook, body, payoff, cta"
+        )
+    prev_end: float | None = None
+    for kind in _REQUIRED_SEGMENT_ORDER:
+        matches = [s for s in plan.segments if s.kind == kind]
+        if not matches:
+            continue
+        seg = matches[0]
+        if prev_end is not None and seg.start_sec < prev_end:
+            errors.append(
+                f"retention_plan {kind} segment starts at {seg.start_sec}s before "
+                f"previous segment ended at {prev_end}s"
+            )
+        prev_end = seg.end_sec
+    return errors
 
 
 def validate_retention_plan(plan: RetentionPlan | None) -> list[str]:
@@ -171,6 +250,21 @@ def validate_retention_plan(plan: RetentionPlan | None) -> list[str]:
     if plan is None:
         return []
     errors: list[str] = []
+    errors.extend(_validate_retention_segment_structure(plan))
+
+    triad_points = (
+        ("visual_hook", plan.hook_triad.visual_hook, "visual"),
+        ("text_hook", plan.hook_triad.text_hook, "text"),
+        ("audio_hook", plan.hook_triad.audio_hook, "audio"),
+    )
+    for name, point, channel in triad_points:
+        if point.at_sec > HOOK_LATEST_START_SEC:
+            errors.append(
+                f"retention_plan {name} must fire at or before {HOOK_LATEST_START_SEC}s, "
+                f"got {point.at_sec}s"
+            )
+        if point.channel is not None and point.channel != channel:
+            errors.append(f"retention_plan {name}.channel must be {channel!r}")
 
     hook_segments = [s for s in plan.segments if s.kind == "hook"]
     if hook_segments:
@@ -178,16 +272,6 @@ def validate_retention_plan(plan: RetentionPlan | None) -> list[str]:
         if hook_start > HOOK_LATEST_START_SEC:
             errors.append(
                 f"retention_plan hook must start at or before {HOOK_LATEST_START_SEC}s, got {hook_start}s"
-            )
-    else:
-        triad_start = min(
-            plan.hook_triad.visual_hook.at_sec,
-            plan.hook_triad.text_hook.at_sec,
-            plan.hook_triad.audio_hook.at_sec,
-        )
-        if triad_start > HOOK_LATEST_START_SEC:
-            errors.append(
-                f"retention_plan hook triad must begin at or before {HOOK_LATEST_START_SEC}s"
             )
 
     cta_segments = [s for s in plan.segments if s.kind == "cta"]
@@ -226,8 +310,8 @@ def validate_retention_plan(plan: RetentionPlan | None) -> list[str]:
     return errors
 
 
-def _sec_to_frames(sec: float, fps: int) -> int:
-    return max(1, int(round(sec * fps)))
+def _sec_to_frames(sec: float, fps: int, *, min_frames: int = 1) -> int:
+    return max(min_frames, int(round(sec * fps)))
 
 
 def export_remotion_timeline_props(manifest: Any) -> dict[str, Any]:
@@ -242,6 +326,19 @@ def export_remotion_timeline_props(manifest: Any) -> dict[str, Any]:
     timeline_sec = 0.0
 
     for idx, cut_edit in enumerate(spec.cuts):
+        if idx > 0:
+            tr = cut_edit.transition_in
+            trans_frames = tr.duration_frames
+            transitions.append(
+                {
+                    "presentation": tr.type,
+                    "timing": tr.timing,
+                    "durationInFrames": trans_frames,
+                }
+            )
+            if trans_frames > 0:
+                timeline_sec -= trans_frames / fps
+
         duration_frames = _sec_to_frames(cut_edit.duration_sec, fps)
         manifest_cut = next((c for c in manifest.cuts if c.cut_index == cut_edit.cut_index), None)
         sequences.append(
@@ -258,25 +355,13 @@ def export_remotion_timeline_props(manifest: Any) -> dict[str, Any]:
                 "requireVideoSyncSfx": cut_edit.require_video_sync_sfx,
             }
         )
-        if idx > 0:
-            tr = cut_edit.transition_in
-            trans_frames = tr.duration_frames
-            transitions.append(
-                {
-                    "presentation": tr.type,
-                    "timing": tr.timing,
-                    "durationInFrames": trans_frames,
-                }
-            )
-            if trans_frames > 0:
-                timeline_sec -= trans_frames / fps
         timeline_sec += cut_edit.duration_sec
 
     total_frames = _sec_to_frames(timeline_sec, fps)
     audio_cues = [
         {
             **cue.model_dump(),
-            "startFrame": _sec_to_frames(cue.start_sec, fps),
+            "startFrame": _sec_to_frames(cue.start_sec, fps, min_frames=0),
             "durationFrames": _sec_to_frames(cue.duration_sec, fps),
         }
         for cue in spec.audio_cues

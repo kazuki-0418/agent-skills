@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,7 +28,17 @@ from workflow.production.idempotency import IdempotencyCache
 from workflow.production.manifest import ProductionManifest
 from workflow.production.providers.constants import FAL_SFX_MODEL, FAL_V2A_MODEL
 from workflow.production.providers.cost import estimate_edit_spec_audio_usd
-from workflow.production.providers.fal_adapter import FalQueueAdapter, FalQueueError, FalValidationError
+from workflow.production.executors import default_fake_executors
+from workflow.production.nodes import paid_generation_node, post_render_qa_node
+from workflow.production.providers.fal_adapter import (
+    FalPricingEstimateResult,
+    FalQueueAdapter,
+    FalQueueError,
+    FalSubmitResponse,
+    FalValidationError,
+    FalUnpriceableError,
+    estimate_cost_local,
+)
 from workflow.production.providers.gate3_pricing import gate3_i2v_estimate_usd
 from workflow.production.qa import (
     check_no_extended_silence,
@@ -172,6 +184,27 @@ def test_remotion_export_transition_overlap():
     assert props["durationInFrames"] == int(round(3.8 * 30))
 
 
+def test_gate1_draft_accepts_retention_and_edit_spec_in_same_json():
+    enriched = dict(REEL)
+    enriched["retention_plan"] = _valid_retention_plan().model_dump()
+    enriched["edit_spec"] = EditSpec(
+        fps=30,
+        cuts=[_base_cut_edit(0), _base_cut_edit(1, duration=2.1)],
+    ).model_dump()
+    manifest, errors = validate_and_build_manifest(enriched, pre_production_brief=CANPITCH_BRIEF)
+    assert not errors
+    assert manifest is not None
+    assert manifest.retention_plan is not None
+    assert manifest.edit_spec is not None
+
+
+def test_remotion_export_start_frame_zero_at_t0():
+    manifest = _manifest_with_layers()
+    props = export_remotion_timeline_props(manifest)
+    room = next(c for c in props["audioMix"]["cues"] if c["cue_id"] == "office_room")
+    assert room["startFrame"] == 0
+
+
 def test_gate1_backward_compatible_without_layers():
     manifest, errors = validate_and_build_manifest(REEL, pre_production_brief=CANPITCH_BRIEF)
     assert not errors
@@ -227,6 +260,13 @@ def test_gate3_pricing_includes_audio_and_mirelo(tmp_path):
     assert total == pytest.approx(i2v_only + audio_usd)
 
 
+def test_silencedetect_trailing_open_silence():
+    stderr = "[silencedetect @ 0x1] silence_start: 10.0\n"
+    intervals = parse_ffmpeg_silencedetect(stderr, file_duration_sec=12.5)
+    assert len(intervals) == 1
+    assert intervals[0][2] == pytest.approx(2.5)
+
+
 def test_silencedetect_parser_and_extended_silence_fail():
     stderr = """
 [silencedetect @ 0x1] silence_start: 1.0
@@ -255,6 +295,104 @@ def test_gate4_mute_and_missing_join_sfx():
         {"cue_id": "office_room", "start_sec": 0.0},
     ]
     assert check_required_sfx_present(manifest_ok, tracks) == []
+
+
+def test_gate3_live_pricing_audio_not_double_counted():
+    manifest = _manifest_with_layers()
+    adapter = FalQueueAdapter(api_key="k")
+
+    def _estimate(items, account_pricing=True):
+        return FalPricingEstimateResult(
+            total_cost_usd=0.25 * len(items),
+            items=(),
+            pricing_mode="live_api",
+            raw={},
+        )
+
+    adapter.pricing_estimator = _estimate
+    total, source = gate3_i2v_estimate_usd(
+        manifest, 2, fal_adapter=adapter, use_live_pricing=True
+    )
+    assert source == "live_api"
+    # 2 I2V + 2 audio cues (no v2a): 4 * 0.25
+    assert total == pytest.approx(1.0)
+
+
+def test_gate3_live_audio_pricing_fail_closed():
+    manifest = _manifest_with_layers()
+    adapter = FalQueueAdapter(api_key="k")
+    calls = {"n": 0}
+
+    def _estimate(items, account_pricing=True):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return FalPricingEstimateResult(
+                total_cost_usd=0.5, items=(), pricing_mode="live_api", raw={}
+            )
+        raise FalQueueError("audio pricing 503")
+
+    adapter.pricing_estimator = _estimate
+    with pytest.raises(FalUnpriceableError, match="audio pricing"):
+        gate3_i2v_estimate_usd(manifest, 2, fal_adapter=adapter, use_live_pricing=True)
+
+
+def test_e2e_edit_spec_gate3_render_and_gate4_qa(tmp_path: Path):
+    art = tmp_path / "art"
+    art.mkdir()
+    manifest = _manifest_with_layers()
+    for name in ("keyframe_cut_0.json", "keyframe_cut_1.json"):
+        (art / name).write_text(
+            json.dumps(
+                {
+                    "safe_zone_ok": True,
+                    "safe_zone_samples": {"0.0": True, "1.0": True, "3.0": True},
+                }
+            ),
+            encoding="utf-8",
+        )
+    state: dict = {
+        "cheap_stage_approved": True,
+        "artifact_dir": str(art),
+        "production_manifest": manifest.model_dump(),
+        "keyframe_paths": ["keyframe_cut_0.json", "keyframe_cut_1.json"],
+        "max_credits": 500.0,
+        "credits_spent": 0.0,
+        "per_cut_retry_limit": 3,
+        "paid_retry_counts": {},
+        "cut_video_paths": [],
+        "max_run_budget_usd": 50.0,
+    }
+    sfx_submits: list[dict] = []
+    adapter = FalQueueAdapter(api_key="k")
+    adapter.pricing_estimator = lambda items, account_pricing=True: estimate_cost_local(items)
+    adapter.submit_sfx = lambda **kwargs: (  # type: ignore[method-assign]
+        sfx_submits.append(kwargs)
+        or FalSubmitResponse(request_id="r1", status_url=None, response_url=None, raw={})
+    )
+
+    state.update(
+        paid_generation_node(state, executors=default_fake_executors(), fal_adapter=adapter)
+    )
+    assert state.get("rendered_mp4_path"), f"outcome={state.get('outcome')} failures={state.get('failures')}"
+    render_path = art / str(state["rendered_mp4_path"])
+    meta = json.loads(render_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    assert meta.get("audio_tracks")
+    assert len(meta["audio_tracks"]) >= 2
+    assert (art / "remotion_timeline.json").is_file()
+    assert len(sfx_submits) == 2
+
+    sfx_submits.clear()
+    state2 = dict(state)
+    state2["credits_spent"] = state.get("credits_spent", 0)
+    state2.update(
+        paid_generation_node(state2, executors=default_fake_executors(), fal_adapter=adapter)
+    )
+    assert not sfx_submits
+
+    qa_state = {**state}
+    qa_state.update(post_render_qa_node(qa_state))
+    qa = qa_state
+    assert qa["qa_passed"] is True
 
 
 def test_fal_submit_no_post_retry_on_5xx():

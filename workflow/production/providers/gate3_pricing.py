@@ -134,6 +134,7 @@ def gate3_i2v_estimate_usd(
 
     wants_live = bool(fal_adapter is not None or use_live_pricing or require_live_pricing)
     if wants_live:
+        audio_usd = 0.0
         adapter = fal_adapter or FalQueueAdapter()
         if not (adapter.api_key or os.environ.get("FAL_KEY")):
             raise FalUnpriceableError(
@@ -148,13 +149,21 @@ def gate3_i2v_estimate_usd(
                 uncached_cut_count=uncached_cut_count,
             )
             i2v_total = result.total_cost_usd
+        live_audio_usd = 0.0
         audio_items = _gate3_audio_items(manifest)
         if audio_items:
             for offset in range(0, len(audio_items), FAL_PRICING_MAX_ITEMS_PER_REQUEST):
                 chunk = audio_items[offset : offset + FAL_PRICING_MAX_ITEMS_PER_REQUEST]
-                audio_result = adapter.estimate_cost(chunk, account_pricing=True)
-                audio_usd += audio_result.total_cost_usd
-        return i2v_total + audio_usd, "live_api"
+                try:
+                    audio_result = adapter.estimate_cost(chunk, account_pricing=True)
+                except FalUnpriceableError:
+                    raise
+                except FalQueueError as exc:
+                    raise FalUnpriceableError(f"fal live audio pricing unavailable: {exc}") from exc
+                except FalValidationError as exc:
+                    raise FalUnpriceableError(f"fal live audio pricing invalid: {exc}") from exc
+                live_audio_usd += audio_result.total_cost_usd
+        return i2v_total + live_audio_usd, "live_api"
 
     i2v_total = estimate_uncached_i2v_usd(
         uncached_cut_count=uncached_cut_count,

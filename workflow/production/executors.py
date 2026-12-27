@@ -50,6 +50,8 @@ class RemotionRenderer(Protocol):
         cut_paths: list[Path],
         audio_path: Path,
         artifact_dir: Path,
+        audio_mix: list[dict[str, Any]] | None = None,
+        remotion_timeline: dict[str, Any] | None = None,
     ) -> Path: ...
 
     def credit_cost(self) -> float: ...
@@ -147,8 +149,16 @@ class FakeRemotionRenderer:
         cut_paths: list[Path],
         audio_path: Path,
         artifact_dir: Path,
+        audio_mix: list[dict[str, Any]] | None = None,
+        remotion_timeline: dict[str, Any] | None = None,
     ) -> Path:
         path = artifact_dir / "final_reel.mp4"
+        mix_tracks = list(audio_mix or [])
+        if remotion_timeline is not None:
+            (artifact_dir / "remotion_timeline.json").write_text(
+                __import__("json").dumps(remotion_timeline, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
         meta: dict[str, Any] = {
             "width": 1080,
             "height": 1920,
@@ -161,6 +171,19 @@ class FakeRemotionRenderer:
             "made_with_ai": True,
             "is_ai_generated": True,
         }
+        if mix_tracks:
+            meta["audio_tracks"] = [
+                {
+                    "cue_id": t.get("cue_id"),
+                    "kind": t.get("kind"),
+                    "start_sec": t.get("start_sec"),
+                    "duration_sec": t.get("duration_sec"),
+                    "path": t.get("artifact_path"),
+                }
+                for t in mix_tracks
+            ]
+        if remotion_timeline is not None:
+            meta["remotion_timeline_path"] = str(artifact_dir / "remotion_timeline.json")
         path.write_bytes(b"FAKE_RENDER_MP4")
         path.with_suffix(".meta.json").write_text(__import__("json").dumps(meta), encoding="utf-8")
         return path
