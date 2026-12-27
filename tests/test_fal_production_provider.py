@@ -24,7 +24,11 @@ from workflow.production.providers.constants import (
     MediaProvider,
 )
 from workflow.production.providers.cost import estimate_i2v_clip_cost_usd, estimate_manifest_usd
-from workflow.production.providers.fal_adapter import FalQueueAdapter, FalValidationError
+from workflow.production.providers.fal_adapter import (
+    FalQueueAdapter,
+    FalSubmitResponse,
+    FalValidationError,
+)
 from workflow.production.providers.manifest_compat import coerce_production_manifest
 from workflow.production.spec_rules import validate_and_build_manifest
 
@@ -355,6 +359,46 @@ def test_fal_adapter_submit_maps_422_to_validation_error():
     with patch("urllib.request.urlopen", side_effect=_urlopen):
         with pytest.raises(FalValidationError):
             adapter.submit("kling/v4/flash/image-to-video", {"prompt": "p"})
+
+
+def test_gate1_legacy_buzzy_alias_uses_legacy_models():
+    manifest, errors = validate_and_build_manifest(
+        REEL,
+        pre_production_brief=CANPITCH_BRIEF,
+        media_provider="buzzy ai",
+        allow_legacy_media_provider=True,
+    )
+    assert not errors
+    assert manifest is not None
+    assert manifest.provider == "buzzy"
+    assert manifest.video_model == LEGACY_I2V_MODEL_BUZZY
+    assert "Buzzy AI" in manifest.cuts[0].i2v_prompt
+
+
+def test_submit_i2v_extra_cannot_override_validated_fields():
+    adapter = FalQueueAdapter(api_key="test-key")
+    calls: list[dict] = []
+
+    def _submit(_endpoint, payload):
+        calls.append(dict(payload))
+        return FalSubmitResponse(
+            request_id="x",
+            status_url=None,
+            response_url=None,
+            raw={"request_id": "x"},
+        )
+
+    with patch.object(adapter, "submit", side_effect=_submit):
+        adapter.submit_i2v(
+            FAL_I2V_MODEL,
+            prompt="ok",
+            start_image_url="https://example.com/a.png",
+            duration_sec=4,
+            extra={"duration": 2, "start_image_url": "", "prompt": ""},
+        )
+    assert calls[0]["duration"] == 4
+    assert calls[0]["start_image_url"] == "https://example.com/a.png"
+    assert calls[0]["prompt"] == "ok"
 
 
 def test_historical_w52_tags_file_roundtrip(tmp_path: Path):

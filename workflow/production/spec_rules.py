@@ -14,6 +14,7 @@ from .providers.constants import (
     LEGACY_I2V_MODEL_BUZZY,
     LEGACY_I2V_MODEL_SEEDANCE,
     MediaProvider,
+    canonical_media_provider,
     default_media_provider,
 )
 from .providers.manifest_compat import (
@@ -309,7 +310,7 @@ def _build_i2v_prompt(
         f"Acting clip cut {cut_index}: emotion-led gaze, head tilt, and shoulder movement. "
         f"Lip-sync subtle; do not flatten expression. Scene intent: {visual}"
     )
-    provider_value = provider.value if isinstance(provider, MediaProvider) else str(provider)
+    provider_value = canonical_media_provider(provider)
     if provider_value == MediaProvider.SEEDANCE.value:
         lead = f"Seedance {LEGACY_I2V_MODEL_SEEDANCE} I2V, 9:16, subtle continuous motion from reference still. "
     elif provider_value == MediaProvider.BUZZY.value:
@@ -412,7 +413,7 @@ def validate_and_build_manifest(
         errors.append("requires_one_cut_prototype but no beats")
         return None, errors
 
-    provider_value = provider.value if isinstance(provider, MediaProvider) else str(provider)
+    provider_value = canonical_media_provider(provider)
     visual_rules = str((pre_production_brief or {}).get("visual_rules") or "").strip() or None
     soundscape_raw = (pre_production_brief or {}).get("audio_soundscape")
     audio_soundscape = soundscape_raw if isinstance(soundscape_raw, dict) else None

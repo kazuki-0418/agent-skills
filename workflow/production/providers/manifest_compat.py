@@ -7,31 +7,36 @@ from typing import Any
 
 from .constants import (
     FAL_I2V_DEFAULT_DURATION_SEC,
-    FAL_I2V_MODEL,
-    FAL_IMAGE_MODEL_EDIT,
     LEGACY_I2V_MODEL_BUZZY,
     LEGACY_I2V_MODEL_SEEDANCE,
     LEGACY_IMAGE_MODEL_BUZZY,
     LEGACY_IMAGE_MODEL_SEEDANCE,
     MediaProvider,
+    canonical_media_provider,
     default_media_provider,
     is_deprecated_provider,
 )
 
 
-def default_image_model_for_provider(provider: str) -> str:
-    if provider == MediaProvider.BUZZY.value:
+def default_image_model_for_provider(provider: str | MediaProvider) -> str:
+    canonical = canonical_media_provider(provider)
+    if canonical == MediaProvider.BUZZY.value:
         return LEGACY_IMAGE_MODEL_BUZZY
-    if provider == MediaProvider.SEEDANCE.value:
+    if canonical == MediaProvider.SEEDANCE.value:
         return LEGACY_IMAGE_MODEL_SEEDANCE
+    from .constants import FAL_IMAGE_MODEL_EDIT
+
     return FAL_IMAGE_MODEL_EDIT
 
 
-def default_video_model_for_provider(provider: str) -> str:
-    if provider == MediaProvider.BUZZY.value:
+def default_video_model_for_provider(provider: str | MediaProvider) -> str:
+    canonical = canonical_media_provider(provider)
+    if canonical == MediaProvider.BUZZY.value:
         return LEGACY_I2V_MODEL_BUZZY
-    if provider == MediaProvider.SEEDANCE.value:
+    if canonical == MediaProvider.SEEDANCE.value:
         return LEGACY_I2V_MODEL_SEEDANCE
+    from .constants import FAL_I2V_MODEL
+
     return FAL_I2V_MODEL
 
 
@@ -68,7 +73,8 @@ def coerce_production_manifest(raw: Mapping[str, Any]) -> dict[str, Any]:
         legacy = _infer_legacy_provider(raw)
         out["provider"] = legacy or default_media_provider().value
 
-    provider = str(out["provider"])
+    provider = canonical_media_provider(str(out["provider"]))
+    out["provider"] = provider
     out.pop("buzzy_model", None)
 
     cuts = [coerce_cut_spec(c) for c in out.get("cuts") or [] if isinstance(c, Mapping)]

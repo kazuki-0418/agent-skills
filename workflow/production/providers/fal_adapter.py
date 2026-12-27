@@ -213,7 +213,8 @@ class FalQueueAdapter:
             duration_sec=duration_sec,
             resolution=resolution,
         )
-        payload = {**fragment, **(extra or {})}
+        # Validated fields must win over caller ``extra`` (422 guards cannot be bypassed).
+        payload = {**(extra or {}), **fragment}
         return self.submit(endpoint_id, payload)
 
     def _fallback_status_url(self, endpoint_id: str, request_id: str) -> str:

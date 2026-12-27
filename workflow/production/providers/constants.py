@@ -44,10 +44,23 @@ def default_media_provider() -> MediaProvider:
     return MediaProvider.FAL
 
 
-def is_deprecated_provider(value: str | MediaProvider) -> bool:
+def canonical_media_provider(value: str | MediaProvider) -> str:
+    """Normalize provider strings (including aliases) to canonical enum values."""
+    if isinstance(value, MediaProvider):
+        return value.value
+    lowered = str(value).strip().lower()
+    if lowered in {"fal.ai", "fal"}:
+        return MediaProvider.FAL.value
+    if lowered in {"buzzy", "buzzy ai"}:
+        return MediaProvider.BUZZY.value
+    if lowered in {"seedance", "seedance 2.0", "seedance 2.5"}:
+        return MediaProvider.SEEDANCE.value
     try:
-        provider = value if isinstance(value, MediaProvider) else MediaProvider(str(value))
+        return MediaProvider(str(value).strip()).value
     except ValueError:
-        lowered = str(value).lower()
-        return lowered in {"buzzy", "buzzy ai", "seedance", "seedance 2.0", "seedance 2.5"}
-    return provider in DEPRECATED_MEDIA_PROVIDERS
+        return str(value).strip()
+
+
+def is_deprecated_provider(value: str | MediaProvider) -> bool:
+    canonical = canonical_media_provider(value)
+    return canonical in {MediaProvider.BUZZY.value, MediaProvider.SEEDANCE.value}
