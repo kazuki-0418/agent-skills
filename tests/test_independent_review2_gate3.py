@@ -17,6 +17,7 @@ from workflow.production.providers.fal_adapter import (
     FalQueueAdapter,
     FalQueueError,
     FalUnpriceableError,
+    FalValidationError,
 )
 from workflow.production.providers.gate3_pricing import gate3_i2v_estimate_usd
 from workflow.production.providers.i2v_fal_inputs import resolve_i2v_fal_request_inputs
@@ -139,6 +140,85 @@ def test_unknown_hero_preflight_blocks_parallel_i2v(tmp_path):
     out = paid_generation_node(state, executors=ex, i2v_max_workers=4)
     assert out["outcome"] == "REJECTED_SPEC"
     assert not calls
+
+
+def test_generation_fal_queue_error_is_max_retries_not_pricing(tmp_path):
+    manifest, _ = validate_and_build_manifest(REEL, pre_production_brief=CANPITCH_BRIEF)
+    assert manifest is not None
+    art = tmp_path / "art"
+    art.mkdir()
+    for i in range(2):
+        (art / f"keyframe_cut_{i}.json").write_text("{}", encoding="utf-8")
+
+    class QueueFailI2V(FakeI2VGenerator):
+        def generate_clip(self, cut, *, artifact_dir, reference_hash, fal_request=None):
+            raise FalQueueError("poll timeout")
+
+    ex = ProductionExecutors(
+        keyframes=default_fake_executors().keyframes,
+        prototype=default_fake_executors().prototype,
+        i2v=QueueFailI2V(cost=1.0),
+        voice=default_fake_executors().voice,
+        remotion=default_fake_executors().remotion,
+    )
+    state = {
+        "cheap_stage_approved": True,
+        "artifact_dir": str(art),
+        "production_manifest": manifest.model_dump(),
+        "keyframe_paths": ["keyframe_cut_0.json", "keyframe_cut_1.json"],
+        "max_credits": 500.0,
+        "max_run_budget_usd": 50.0,
+        "credits_spent": 0.0,
+        "per_cut_retry_limit": 2,
+        "paid_retry_counts": {},
+        "cut_video_paths": [],
+    }
+    out = paid_generation_node(state, executors=ex)
+    assert out["outcome"] == "MAX_RETRIES"
+    assert "queue failure" in out["failures"][0]["reason"]
+
+
+def test_generation_fal_validation_preserves_completed_cut_paths(tmp_path):
+    manifest, _ = validate_and_build_manifest(REEL, pre_production_brief=CANPITCH_BRIEF)
+    assert manifest is not None
+    art = tmp_path / "art"
+    art.mkdir()
+    for i in range(2):
+        (art / f"keyframe_cut_{i}.json").write_text("{}", encoding="utf-8")
+
+    class FlakyValidationI2V(FakeI2VGenerator):
+        def generate_clip(self, cut, *, artifact_dir, reference_hash, fal_request=None):
+            if cut.cut_index == 1:
+                raise FalValidationError("fal 422 during generation")
+            return super().generate_clip(
+                cut,
+                artifact_dir=artifact_dir,
+                reference_hash=reference_hash,
+                fal_request=fal_request,
+            )
+
+    ex = ProductionExecutors(
+        keyframes=default_fake_executors().keyframes,
+        prototype=default_fake_executors().prototype,
+        i2v=FlakyValidationI2V(cost=1.0),
+        voice=default_fake_executors().voice,
+        remotion=default_fake_executors().remotion,
+    )
+    state = {
+        "cheap_stage_approved": True,
+        "artifact_dir": str(art),
+        "production_manifest": manifest.model_dump(),
+        "keyframe_paths": ["keyframe_cut_0.json", "keyframe_cut_1.json"],
+        "max_credits": 500.0,
+        "max_run_budget_usd": 50.0,
+        "credits_spent": 0.0,
+        "per_cut_retry_limit": 2,
+        "paid_retry_counts": {},
+        "cut_video_paths": [],
+    }
+    out = paid_generation_node(state, executors=ex, i2v_max_workers=1)
+    assert out["outcome"] == "MAX_RETRIES"
+    assert any("cut_0_i2v" in p for p in out["cut_video_paths"])
 
 
 def test_gate3_chunks_live_pricing_above_20_items():

@@ -24,6 +24,7 @@ from .providers.fal_adapter import (
 )
 from .providers.gate3_pricing import gate3_i2v_estimate_usd
 from .providers.i2v_fal_inputs import (
+    I2VAssetSpecError,
     resolve_i2v_fal_request_inputs,
     validate_pending_i2v_asset_refs,
 )
@@ -299,6 +300,16 @@ def paid_generation_node(
         cache.put_completed(cache_key, rel)
         return rel
 
+    cut_results: dict[int, str] = {}
+
+    def _cut_paths_including_partial() -> list[str]:
+        merged = list(cut_paths)
+        for cut in manifest.cuts:
+            rel = cut_results.get(cut.cut_index)
+            if rel and rel not in merged:
+                merged.append(rel)
+        return merged
+
     try:
         i2v_jobs: list[dict[str, Any]] = []
         for cut in manifest.cuts:
@@ -350,14 +361,48 @@ def paid_generation_node(
                 f"${max_run_budget_usd:.2f} for {uncached_count} cut(s) before any paid POST"
             )
             raise FalBudgetExceededError(detail)
+    except I2VAssetSpecError as exc:
+        detail = str(exc)
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": cut_paths,
+            "next_node": "end",
+            "outcome": "REJECTED_SPEC",
+            "failures": [make_production_failure(node, "REJECTED_SPEC", detail)],
+            **_hist(state, node, detail),
+        }
+    except FalUnpriceableError as exc:
+        detail = f"Gate 3 fal pricing guard failed: {exc}"
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": cut_paths,
+            "next_node": "end",
+            "outcome": "PRICING_UNAVAILABLE",
+            "failures": [make_production_failure(node, "PRICING_UNAVAILABLE", detail)],
+            **_hist(state, node, detail),
+        }
+    except FalBudgetExceededError as exc:
+        detail = str(exc)
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": cut_paths,
+            "next_node": "end",
+            "outcome": "BUDGET_EXCEEDED",
+            "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            **_hist(state, node, detail),
+        }
 
-        cut_results: dict[int, str] = {}
-        for job in i2v_jobs:
-            if job["prefilled"] is not None:
-                cut_results[job["cut"].cut_index] = job["prefilled"]
+    for job in i2v_jobs:
+        if job["prefilled"] is not None:
+            cut_results[job["cut"].cut_index] = job["prefilled"]
 
-        pending = [job for job in i2v_jobs if job["prefilled"] is None]
-        i2v_unit_cost = ex.i2v.credit_cost()
+    pending = [job for job in i2v_jobs if job["prefilled"] is None]
+    i2v_unit_cost = ex.i2v.credit_cost()
+
+    try:
         if pending:
             budget.ensure_can_charge(
                 i2v_unit_cost * len(pending),
@@ -418,10 +463,7 @@ def paid_generation_node(
             if i2v_errors:
                 raise i2v_errors[0]
 
-        for cut in manifest.cuts:
-            rel = cut_results[cut.cut_index]
-            if rel not in cut_paths:
-                cut_paths.append(rel)
+        cut_paths[:] = _cut_paths_including_partial()
 
         voice_key = cache.paid_key(
             operation="elevenlabs_tts",
@@ -459,59 +501,37 @@ def paid_generation_node(
                 artifact_dir=root,
             ),
         )
-    except FalBudgetExceededError as exc:
-        detail = str(exc)
-        return {
-            "credits_spent": budget.credits_spent,
-            "paid_retry_counts": budget.retry_counts,
-            "cut_video_paths": cut_paths,
-            "next_node": "end",
-            "outcome": "BUDGET_EXCEEDED",
-            "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
-            **_hist(state, node, detail),
-        }
-    except FalUnpriceableError as exc:
-        detail = f"Gate 3 fal pricing guard failed: {exc}"
-        return {
-            "credits_spent": budget.credits_spent,
-            "paid_retry_counts": budget.retry_counts,
-            "cut_video_paths": cut_paths,
-            "next_node": "end",
-            "outcome": "PRICING_UNAVAILABLE",
-            "failures": [make_production_failure(node, "PRICING_UNAVAILABLE", detail)],
-            **_hist(state, node, detail),
-        }
-    except FalQueueError as exc:
-        detail = f"Gate 3 fal pricing guard failed: {exc}"
-        return {
-            "credits_spent": budget.credits_spent,
-            "paid_retry_counts": budget.retry_counts,
-            "cut_video_paths": cut_paths,
-            "next_node": "end",
-            "outcome": "PRICING_UNAVAILABLE",
-            "failures": [make_production_failure(node, "PRICING_UNAVAILABLE", detail)],
-            **_hist(state, node, detail),
-        }
-    except FalValidationError as exc:
-        detail = str(exc)
-        return {
-            "credits_spent": budget.credits_spent,
-            "paid_retry_counts": budget.retry_counts,
-            "cut_video_paths": cut_paths,
-            "next_node": "end",
-            "outcome": "REJECTED_SPEC",
-            "failures": [make_production_failure(node, "REJECTED_SPEC", detail)],
-            **_hist(state, node, detail),
-        }
     except BudgetExceededError as exc:
         detail = str(exc)
         return {
             "credits_spent": budget.credits_spent,
             "paid_retry_counts": budget.retry_counts,
-            "cut_video_paths": cut_paths,
+            "cut_video_paths": _cut_paths_including_partial(),
             "next_node": "end",
             "outcome": "BUDGET_EXCEEDED",
             "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            **_hist(state, node, detail),
+        }
+    except FalValidationError as exc:
+        detail = f"paid fal validation failed: {exc}"
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": _cut_paths_including_partial(),
+            "next_node": "end",
+            "outcome": "MAX_RETRIES",
+            "failures": [make_production_failure(node, "MAX_RETRIES", detail)],
+            **_hist(state, node, detail),
+        }
+    except FalQueueError as exc:
+        detail = f"paid fal queue failure: {exc}"
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": _cut_paths_including_partial(),
+            "next_node": "end",
+            "outcome": "MAX_RETRIES",
+            "failures": [make_production_failure(node, "MAX_RETRIES", detail)],
             **_hist(state, node, detail),
         }
     except AmbiguousPaidAPIError as exc:
@@ -519,6 +539,7 @@ def paid_generation_node(
         return {
             "credits_spent": budget.credits_spent,
             "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": _cut_paths_including_partial(),
             "next_node": "end",
             "outcome": "MAX_RETRIES",
             "failures": [make_production_failure(node, "MAX_RETRIES", detail)],

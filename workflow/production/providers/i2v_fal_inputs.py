@@ -10,6 +10,10 @@ from . import fal_assets
 from .fal_adapter import FalValidationError
 
 
+class I2VAssetSpecError(FalValidationError):
+    """Invalid manifest/cut asset reference before paid I2V (Gate 3 preflight)."""
+
+
 def _keyframe_reference_path(
     root: Path,
     keyframe_paths: list[str],
@@ -33,7 +37,7 @@ def validate_pending_i2v_asset_refs(
         return
     hero_handle = manifest.hero_asset_handle
     if hero_handle and fal_assets.get_registered_asset(hero_handle) is None:
-        raise FalValidationError(f"unknown hero_asset_handle: {hero_handle!r}")
+        raise I2VAssetSpecError(f"unknown hero_asset_handle: {hero_handle!r}")
 
 
 def resolve_i2v_fal_request_inputs(
@@ -61,7 +65,7 @@ def resolve_i2v_fal_request_inputs(
     elif hero_handle:
         reg = fal_assets.get_registered_asset(hero_handle)
         if reg is None:
-            raise FalValidationError(f"unknown hero_asset_handle: {hero_handle!r}")
+            raise I2VAssetSpecError(f"unknown hero_asset_handle: {hero_handle!r}")
         start_image_url = reg.cdn_url
         inputs.update(fal_assets.build_fal_asset_ref(reg.asset_id))
         inputs["start_frame_asset_id"] = reg.asset_id
