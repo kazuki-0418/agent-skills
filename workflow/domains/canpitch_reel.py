@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Mapping, Sequence
 from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -124,6 +125,138 @@ def _without_quote(text: str, quote: str) -> str:
     return re.sub(pattern, "。", _fold(text)) if pattern else text
 
 
+# --- Mechanical checks (0-token, RETRY_GENERATE) ---------------------------------
+
+# Spoken hook density: brisk VO at 0-3s. Non-ASCII (typical Japanese) vs pure ASCII English.
+_HOOK_MAX_JA_CHARS = 45
+_HOOK_MAX_ASCII_CHARS = 90
+_REEL_MAX_SEC = 60.0
+_MAX_BEAT_GAP_SEC = 0.5
+# Float subtraction on parsed decimals can nudge an exact half-second gap above 0.5.
+_TIMING_EPS_SEC = 1e-6
+_JACCARD_REPEAT_THRESHOLD = 0.75
+_MIN_SURFACE_COMPARE_CHARS = 8
+
+_TIMING_SEC = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*$",
+)
+_WIKI_SECTION = re.compile(r"^## (?P<title>.+?)\s*$(?P<body>.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+
+
+def _collapse_ws(text: str) -> str:
+    return " ".join(_fold(text).split())
+
+
+def _is_pure_ascii_english(text: str) -> bool:
+    folded = _fold(text)
+    return bool(folded) and all(ord(char) < 128 for char in folded)
+
+
+def _hook_char_limit(text: str) -> int:
+    return _HOOK_MAX_ASCII_CHARS if _is_pure_ascii_english(text) else _HOOK_MAX_JA_CHARS
+
+
+def _parse_timing_range(value: str) -> tuple[float, float]:
+    if not (match := _TIMING_SEC.match(value)):
+        raise ValueError(f'invalid timing_sec "{value}" (expected start-end seconds, e.g. "0-3")')
+    start, end = float(match.group(1)), float(match.group(2))
+    if start < 0 or end < 0 or start >= end:
+        raise ValueError(f"timing_sec must have non-negative start < end, got {value!r}")
+    return start, end
+
+
+def _validate_beat_timings(timing_values: Sequence[str]) -> None:
+    if not timing_values:
+        return
+    ranges = []
+    for index, value in enumerate(timing_values):
+        try:
+            ranges.append(_parse_timing_range(value))
+        except ValueError as exc:
+            raise ValueError(f"beats.{index}.timing_sec: {exc}") from exc
+    if ranges[0][0] != 0:
+        raise ValueError("beats: first beat must start at second 0")
+    for index in range(1, len(ranges)):
+        prev_end, curr_start = ranges[index - 1][1], ranges[index][0]
+        if curr_start < prev_end:
+            raise ValueError(
+                f"beats.{index}.timing_sec: overlaps previous beat "
+                f"(previous ends at {prev_end}, this starts at {curr_start})"
+            )
+        gap = curr_start - prev_end
+        if gap > _MAX_BEAT_GAP_SEC + _TIMING_EPS_SEC:
+            raise ValueError(
+                f"beats.{index}.timing_sec: {gap:.2f}s silent gap after previous beat "
+                f"(max {_MAX_BEAT_GAP_SEC}s)"
+            )
+    total = ranges[-1][1]
+    if total > _REEL_MAX_SEC:
+        raise ValueError(f"beats: total duration {total}s exceeds {_REEL_MAX_SEC}s")
+
+
+def _bigrams(text: str) -> set[str]:
+    compact = text.replace(" ", "")
+    if len(compact) < 2:
+        return set()
+    return {compact[index : index + 2] for index in range(len(compact) - 1)}
+
+
+def _jaccard_bigram_similarity(left: str, right: str) -> float:
+    """Bigram Jaccard on NFKC-folded, whitespace-normalized surfaces."""
+    a, b = _collapse_ws(left), _collapse_ws(right)
+    if a == b:
+        return 1.0
+    if max(len(a), len(b)) < _MIN_SURFACE_COMPARE_CHARS:
+        return 0.0
+    bl, br = _bigrams(a), _bigrams(b)
+    if not bl and not br:
+        return 1.0 if a == b else 0.0
+    union = bl | br
+    return len(bl & br) / len(union) if union else 0.0
+
+
+def _surfaces_too_similar(left: str, right: str) -> bool:
+    a, b = _collapse_ws(left), _collapse_ws(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if max(len(a), len(b)) < _MIN_SURFACE_COMPARE_CHARS:
+        return False
+    return _jaccard_bigram_similarity(a, b) >= _JACCARD_REPEAT_THRESHOLD
+
+
+def _wiki_section(content: str, heading: str) -> str | None:
+    for match in _WIKI_SECTION.finditer(content):
+        if match.group("title").casefold() == heading.casefold():
+            body = match.group("body").strip()
+            return body or None
+    return None
+
+
+def _surfaces_from_wiki_note(content: str) -> tuple[str | None, str | None]:
+    """Hook line and payoff as saved in workflow wiki notes."""
+    hook = _wiki_section(content, "Hook line")
+    payoff = _wiki_section(content, "Business english payoff")
+    if hook:
+        hook = _collapse_ws(hook)
+    if payoff:
+        payoff = _collapse_ws(payoff)
+    return hook, payoff
+
+
+def _recent_reel_wiki_notes(vault_context: Sequence[Mapping[str, str]]) -> list[Mapping[str, str]]:
+    ranked = [
+        note
+        for note in vault_context
+        if note.get("kind") == "wiki" and note.get("recent_reel_script_rank")
+    ]
+    ranked.sort(key=lambda note: int(note["recent_reel_script_rank"]))
+    if ranked:
+        return ranked
+    return [note for note in vault_context if note.get("kind") == "wiki" and _wiki_section(note.get("content", ""), "Hook line")]
+
+
 class ReelBeat(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
 
@@ -227,6 +360,47 @@ class CanpitchReelScriptDraft(DraftModel):
             quoted = "; ".join(f'"{text}"' for text in dict.fromkeys(found))
             raise ValueError(f"meeting practice is not available yet, but the draft offers it: {quoted}")
         return self
+
+    @model_validator(mode="after")
+    def _hook_spoken_density(self) -> CanpitchReelScriptDraft:
+        limit = _hook_char_limit(self.hook_line)
+        length = len(_collapse_ws(self.hook_line))
+        if length > limit:
+            kind = "pure ASCII English" if _is_pure_ascii_english(self.hook_line) else "Japanese/mixed"
+            raise ValueError(
+                f"hook_line: {length} characters after normalization exceeds {limit} "
+                f"for a {kind} hook speakable within ~3s"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _beat_timing_continuity(self) -> CanpitchReelScriptDraft:
+        try:
+            _validate_beat_timings([beat.timing_sec for beat in self.beats])
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
+    @classmethod
+    def check_vault_repetition(
+        cls, draft: CanpitchReelScriptDraft, vault_context: Sequence[Mapping[str, str]]
+    ) -> list[str]:
+        """Surface overlap with recent saved reel scripts in vault_context (RETRY_GENERATE)."""
+        errors: list[str] = []
+        for note in _recent_reel_wiki_notes(vault_context):
+            path = note.get("path", "wiki note")
+            content = note.get("content", "")
+            prior_hook, prior_payoff = _surfaces_from_wiki_note(content)
+            if prior_hook and _surfaces_too_similar(draft.hook_line, prior_hook):
+                errors.append(
+                    f"hook_line repeats a recent reel script ({path}); rewrite the hook surface"
+                )
+            if prior_payoff and _surfaces_too_similar(draft.business_english_payoff, prior_payoff):
+                errors.append(
+                    "business_english_payoff repeats a recent reel script "
+                    f"({path}); rewrite the payoff surface"
+                )
+        return errors
 
 
 CANPITCH_REEL_SCRIPT = DomainSpec(

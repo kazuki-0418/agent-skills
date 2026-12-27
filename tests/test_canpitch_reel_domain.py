@@ -65,11 +65,26 @@ def with_beat(**changes):
     return reel_with(beats=[{**REEL["beats"][0], **changes}])
 
 
-def validated(draft):
+def validated(draft, *, vault_context=None):
     """The state update of the validation node for a draft whose evidence was collected."""
     state = initial_state(TASK, [FAILURE_MODES])
     state.update(draft=draft, evidence=[VOC_FINDING])
+    if vault_context is not None:
+        state["vault_context"] = vault_context
     return validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)
+
+
+def wiki_reel_script(hook: str, payoff: str, *, path: str = "wiki/prior-reel.md", rank: str = "1"):
+    body = (
+        f"# Prior reel\n\n## Hook line\n\n{hook}\n\n"
+        f"## Business english payoff\n\n{payoff}\n"
+    )
+    return {
+        "path": path,
+        "kind": "wiki",
+        "content": body,
+        "recent_reel_script_rank": rank,
+    }
 
 
 def assert_regenerates(draft, expected):
@@ -457,6 +472,148 @@ def test_graph_empty_evidence_researches_again(vault):
     result, _ = run_reel(vault=vault, drafts=(reel_with(evidence=[]), REEL))
     assert visits(result) == [R, G, V, R, G, V, C]
     assert result["outcome"] == "PASS"
+
+
+# --- Mechanical validation (hook, timings, vault repetition) --------------
+
+
+def test_hook_at_45_chars_passes():
+    hook_45 = "あ" * 45
+    voc = {**VOC, "excerpt_or_fact": f"{hook_45}。頭が真っ白。"}
+    draft = reel_with(hook_line=hook_45, evidence=[voc])
+    state = initial_state(TASK, [FAILURE_MODES])
+    state.update(draft=draft, evidence=[finding(**voc)])
+    assert validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)["next_node"] == C
+
+
+def test_bloated_hook_regenerates():
+    hook_46 = "あ" * 46
+    voc = {**VOC, "excerpt_or_fact": f"{hook_46}。頭が真っ白。"}
+    assert_regenerates(reel_with(hook_line=hook_46, evidence=[voc]), "hook_line:")
+
+
+def test_ascii_hook_within_90_chars_passes():
+    hook = "x" * 90
+    voc = {**VOC, "excerpt_or_fact": hook}
+    draft = reel_with(hook_line=hook, evidence=[voc])
+    state = initial_state(TASK, [FAILURE_MODES])
+    state.update(draft=draft, evidence=[finding(**voc)])
+    assert validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)["next_node"] == C
+
+
+def test_bloated_ascii_hook_regenerates():
+    hook = "y" * 91
+    voc = {**VOC, "excerpt_or_fact": hook}
+    assert_regenerates(reel_with(hook_line=hook, evidence=[voc]), "hook_line:")
+
+
+@pytest.mark.parametrize(
+    ("beats", "expected"),
+    [
+        ([{**REEL["beats"][0], "timing_sec": "3-6"}], "first beat must start at second 0"),
+        (
+            [
+                REEL["beats"][0],
+                {**REEL["beats"][1], "timing_sec": "4-9"},
+            ],
+            "silent gap",
+        ),
+        (
+            [
+                REEL["beats"][0],
+                {**REEL["beats"][1], "timing_sec": "2-9"},
+            ],
+            "overlaps",
+        ),
+        ([{**REEL["beats"][0], "timing_sec": "0-61"}], "exceeds 60"),
+        ([{**REEL["beats"][0], "timing_sec": "0-bad"}], "invalid timing_sec"),
+    ],
+)
+def test_beat_timing_rejects(beats, expected):
+    merged = [dict(b) for b in beats]
+    assert_regenerates(reel_with(beats=merged), expected)
+
+
+def test_beat_timing_accepts_en_dash_and_decimals():
+    beats = [
+        {**REEL["beats"][0], "timing_sec": "0–3"},
+        {**REEL["beats"][1], "timing_sec": "3.0-9.5"},
+    ]
+    assert validated(reel_with(beats=beats))["next_node"] == C
+
+
+def test_beat_timing_accepts_half_second_decimal_gap():
+    beats = [
+        {**REEL["beats"][0], "timing_sec": "0-2.5"},
+        {**REEL["beats"][1], "timing_sec": "3.0-9"},
+    ]
+    assert validated(reel_with(beats=beats))["next_node"] == C
+
+
+def test_single_beat_short_reel_passes():
+    assert validated(reel_with(beats=[REEL["beats"][0]]))["next_node"] == C
+
+
+def test_vault_multiline_saved_payoff_is_checked():
+    payoff = REEL["business_english_payoff"]
+    multiline_prior = f"{payoff}\n続きの行"
+    voc = {**VOC, "excerpt_or_fact": f"{HOOK}。{payoff}"}
+    draft = reel_with(evidence=[voc])
+    body = f"# Prior\n\n## Hook line\n\n別のフック\n\n## Business english payoff\n\n{multiline_prior}\n"
+    context = [{"path": "wiki/prior.md", "kind": "wiki", "content": body, "recent_reel_script_rank": "1"}]
+    state = initial_state(TASK, [FAILURE_MODES])
+    state.update(draft=draft, evidence=[finding(**voc)], vault_context=context)
+    update = validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)
+    assert update["next_node"] == G
+    assert "business_english_payoff repeats" in "; ".join(update["validation_errors"])
+
+
+def test_vault_duplicate_hook_regenerates():
+    payoff = REEL["business_english_payoff"]
+    context = [wiki_reel_script(HOOK, payoff)]
+    update = validated(REEL, vault_context=context)
+    assert update["next_node"] == G
+    assert "hook_line repeats" in "; ".join(update["validation_errors"])
+
+
+def test_vault_duplicate_payoff_regenerates():
+    other_hook = "別の顧客の一言がここにある"
+    voc = {**VOC, "excerpt_or_fact": f"{other_hook}。別の文脈。"}
+    voc_finding = finding(**voc)
+    draft = reel_with(hook_line=other_hook, evidence=[voc])
+    context = [wiki_reel_script(HOOK, REEL["business_english_payoff"])]
+    state = initial_state(TASK, [FAILURE_MODES])
+    state.update(draft=draft, evidence=[voc_finding], vault_context=context)
+    update = validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)
+    assert update["next_node"] == G
+    assert "business_english_payoff repeats" in "; ".join(update["validation_errors"])
+
+
+def test_vault_near_duplicate_hook_uses_bigram_similarity():
+    similar = HOOK + "になった"
+    voc = {**VOC, "excerpt_or_fact": f"{similar}。勉強しなきゃ。"}
+    voc_finding = finding(**voc)
+    draft = reel_with(hook_line=similar, evidence=[voc])
+    context = [wiki_reel_script(HOOK, "totally different payoff phrase here ok")]
+    state = initial_state(TASK, [FAILURE_MODES])
+    state.update(draft=draft, evidence=[voc_finding], vault_context=context)
+    update = validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)
+    assert update["next_node"] == G
+    assert "hook_line repeats" in "; ".join(update["validation_errors"])
+
+
+def test_vault_short_surfaces_only_match_exactly():
+    short_hook = "え、いま私？"
+    voc = {**VOC, "excerpt_or_fact": f"{HOOK}。{short_hook}"}
+    draft = reel_with(
+        hook_line=HOOK,
+        beats=[{**REEL["beats"][0], "spoken_line": short_hook, "on_screen_text": short_hook}],
+        evidence=[voc],
+    )
+    context = [wiki_reel_script(short_hook, "unrelated payoff line xyz")]
+    state = initial_state(TASK, [FAILURE_MODES])
+    state.update(draft=draft, evidence=[finding(**voc)], vault_context=context)
+    assert validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)["next_node"] == C
 
 
 # --- Registry and command line --------------------------------------------
