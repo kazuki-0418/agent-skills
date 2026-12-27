@@ -11,10 +11,13 @@ from pydantic import ValidationError
 
 from integrations.obsidian import VaultError, VaultReader, VaultWriter
 
+from .audio_cues import produce_edit_spec_audio_cues
+from .fal_clip_urls import apply_i2v_fal_video_url_from_request, ensure_i2v_fal_url_sidecar
 from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard, FalBudgetExceededError
 from .executors import ProductionExecutors, default_fake_executors
-from .idempotency import IdempotencyCache
+from .idempotency import IdempotencyCache, normalized_hash
 from .idempotency_keys import resolve_i2v_cached_artifact
+from .editing_specs import export_remotion_timeline_props
 from .manifest import ProductionManifest
 from .providers.fal_adapter import (
     FalQueueAdapter,
@@ -239,6 +242,33 @@ def cheap_stage_approval_node(state: ProductionState) -> dict[str, Any]:
     }
 
 
+def remotion_render_cache_key(
+    cache: IdempotencyCache,
+    manifest: ProductionManifest,
+    *,
+    voice_rel: str,
+    cut_paths: list[str],
+    audio_mix_meta: list[dict[str, Any]],
+) -> str:
+    edit_hash = ""
+    if manifest.edit_spec is not None:
+        edit_hash = normalized_hash(manifest.edit_spec.model_dump(mode="json"))
+    audio_paths = sorted(
+        str(t.get("artifact_path") or "") for t in audio_mix_meta if t.get("artifact_path")
+    )
+    return cache.paid_key(
+        operation="remotion_render",
+        model="remotion",
+        prompt=manifest.format_type,
+        reference_hash=voice_rel,
+        params={
+            "cuts": cut_paths,
+            "edit_spec_hash": edit_hash,
+            "audio_mix_paths": audio_paths,
+        },
+    )
+
+
 def paid_generation_node(
     state: ProductionState,
     *,
@@ -397,7 +427,14 @@ def paid_generation_node(
 
     for job in i2v_jobs:
         if job["prefilled"] is not None:
-            cut_results[job["cut"].cut_index] = job["prefilled"]
+            rel = str(job["prefilled"])
+            cut_results[job["cut"].cut_index] = rel
+            ensure_i2v_fal_url_sidecar(
+                cache,
+                write_key=job["write_key"],
+                clip_path=root / rel,
+                fal_request=job.get("fal_request"),
+            )
 
     pending = [job for job in i2v_jobs if job["prefilled"] is None]
     i2v_unit_cost = ex.i2v.credit_cost()
@@ -412,7 +449,7 @@ def paid_generation_node(
         def _generate_clip_only(job: dict[str, Any]) -> tuple[int, str, str]:
             cut = job["cut"]
             ref_hash = job["ref_hash"]
-            fal_request = job["fal_request"] or {}
+            fal_request: dict[str, Any] = dict(job["fal_request"] or {})
             try:
                 artifact_path = ex.i2v.generate_clip(
                     cut,
@@ -423,16 +460,28 @@ def paid_generation_node(
             except AmbiguousPaidAPIError:
                 budget.record_retry(f"cut_{cut.cut_index}")
                 raise
+            apply_i2v_fal_video_url_from_request(artifact_path, fal_request)
             rel = str(artifact_path.relative_to(root))
             return cut.cut_index, job["write_key"], rel
 
         def _finalize_paid_i2v(idx: int, write_key: str, rel: str) -> None:
             cached = cache.get(write_key)
             if cached:
-                cut_results[idx] = str(cached)
+                rel_cached = str(cached)
+                cut_results[idx] = rel_cached
+                ensure_i2v_fal_url_sidecar(
+                    cache,
+                    write_key=write_key,
+                    clip_path=root / rel_cached,
+                )
                 return
             budget.charge(i2v_unit_cost, label=f"i2v cut {idx}")
             cache.put_completed(write_key, rel)
+            ensure_i2v_fal_url_sidecar(
+                cache,
+                write_key=write_key,
+                clip_path=root / rel,
+            )
             cut_results[idx] = rel
 
         if pending:
@@ -483,12 +532,29 @@ def paid_generation_node(
             ),
         )
 
-        render_key = cache.paid_key(
-            operation="remotion_render",
-            model="remotion",
-            prompt=manifest.format_type,
-            reference_hash=voice_rel,
-            params={"cuts": cut_paths},
+        cut_paths_by_index = {
+            idx: root / rel for idx, rel in ((c.cut_index, cut_results.get(c.cut_index)) for c in manifest.cuts) if rel
+        }
+        audio_mix_meta: list[dict[str, Any]] = []
+        if manifest.edit_spec is not None:
+            audio_mix_meta = produce_edit_spec_audio_cues(
+                manifest,
+                artifact_dir=root,
+                cache=cache,
+                budget=budget,
+                fal_adapter=fal_adapter,
+                cut_paths_by_index=cut_paths_by_index,
+            )
+
+        remotion_timeline = (
+            export_remotion_timeline_props(manifest) if manifest.edit_spec is not None else None
+        )
+        render_key = remotion_render_cache_key(
+            cache,
+            manifest,
+            voice_rel=voice_rel,
+            cut_paths=cut_paths,
+            audio_mix_meta=audio_mix_meta,
         )
         render_rel = _run_paid(
             cache_key=render_key,
@@ -499,6 +565,8 @@ def paid_generation_node(
                 cut_paths=[root / p for p in cut_paths],
                 audio_path=root / voice_rel,
                 artifact_dir=root,
+                audio_mix=audio_mix_meta,
+                remotion_timeline=remotion_timeline,
             ),
         )
     except BudgetExceededError as exc:

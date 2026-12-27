@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from .fal_clip_urls import write_i2v_fal_video_url
 from .manifest import CutI2VSpec, ProductionManifest
 
 
@@ -25,7 +26,12 @@ class I2VGenerator(Protocol):
         artifact_dir: Path,
         reference_hash: str,
         fal_request: dict[str, Any] | None = None,
-    ) -> Path: ...
+    ) -> Path:
+        """Produce a cut MP4.
+
+        Live executors must either write ``<clip>.fal_url.txt`` (HTTPS fal CDN URL)
+        or set ``fal_video_url`` / ``video.url`` on the ``fal_request`` dict passed in.
+        """
 
     def credit_cost(self) -> float: ...
 
@@ -50,6 +56,8 @@ class RemotionRenderer(Protocol):
         cut_paths: list[Path],
         audio_path: Path,
         artifact_dir: Path,
+        audio_mix: list[dict[str, Any]] | None = None,
+        remotion_timeline: dict[str, Any] | None = None,
     ) -> Path: ...
 
     def credit_cost(self) -> float: ...
@@ -111,6 +119,10 @@ class FakeI2VGenerator:
         self.calls.append(f"i2v:{cut.cut_index}:{reference_hash}")
         path = artifact_dir / f"cut_{cut.cut_index}_i2v.mp4"
         path.write_bytes(b"FAKE_I2V_MP4")
+        write_i2v_fal_video_url(
+            path,
+            f"https://fake.fal.test/cuts/{cut.cut_index}/{reference_hash[:16]}.mp4",
+        )
         return path
 
     def credit_cost(self) -> float:
@@ -147,8 +159,16 @@ class FakeRemotionRenderer:
         cut_paths: list[Path],
         audio_path: Path,
         artifact_dir: Path,
+        audio_mix: list[dict[str, Any]] | None = None,
+        remotion_timeline: dict[str, Any] | None = None,
     ) -> Path:
         path = artifact_dir / "final_reel.mp4"
+        mix_tracks = list(audio_mix or [])
+        if remotion_timeline is not None:
+            (artifact_dir / "remotion_timeline.json").write_text(
+                __import__("json").dumps(remotion_timeline, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
         meta: dict[str, Any] = {
             "width": 1080,
             "height": 1920,
@@ -161,6 +181,19 @@ class FakeRemotionRenderer:
             "made_with_ai": True,
             "is_ai_generated": True,
         }
+        if mix_tracks:
+            meta["audio_tracks"] = [
+                {
+                    "cue_id": t.get("cue_id"),
+                    "kind": t.get("kind"),
+                    "start_sec": t.get("start_sec"),
+                    "duration_sec": t.get("duration_sec"),
+                    "path": t.get("artifact_path"),
+                }
+                for t in mix_tracks
+            ]
+        if remotion_timeline is not None:
+            meta["remotion_timeline_path"] = str(artifact_dir / "remotion_timeline.json")
         path.write_bytes(b"FAKE_RENDER_MP4")
         path.with_suffix(".meta.json").write_text(__import__("json").dumps(meta), encoding="utf-8")
         return path

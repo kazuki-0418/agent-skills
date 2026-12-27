@@ -8,7 +8,11 @@ from typing import Any
 from .constants import (
     FAL_I2V_DEFAULT_DURATION_SEC,
     FAL_I2V_MODEL,
+    FAL_SFX_MODEL,
+    FAL_V2A_MODEL,
+    RATE_ELEVENLABS_SFX_V3_PER_SEC_USD,
     RATE_KLING_V4_FLASH_720P_PER_SEC_USD,
+    RATE_MIRELO_V2A_PER_SEC_USD,
     RATE_NANO_BANANA_1K_IMAGE_USD,
 )
 
@@ -71,6 +75,46 @@ def build_i2v_pricing_estimate_items(
         {"endpoint_id": endpoint_id, "input": dict(fragment)}
         for _ in range(count)
     ]
+
+
+def estimate_sfx_cue_cost_usd(duration_sec: float, *, endpoint_id: str = FAL_SFX_MODEL) -> float:
+    if duration_sec < 0:
+        raise ValueError("duration_sec must be non-negative")
+    if endpoint_id == FAL_SFX_MODEL:
+        return duration_sec * RATE_ELEVENLABS_SFX_V3_PER_SEC_USD
+    return duration_sec * RATE_ELEVENLABS_SFX_V3_PER_SEC_USD
+
+
+def estimate_v2a_cost_usd(duration_sec: float) -> float:
+    if duration_sec < 0:
+        raise ValueError("duration_sec must be non-negative")
+    return duration_sec * RATE_MIRELO_V2A_PER_SEC_USD
+
+
+def estimate_edit_spec_audio_usd(edit_spec: Any | None, *, default_clip_sec: float) -> float:
+    """USD for uncached SFX cues + opt-in Mirelo V2A cuts in an edit_spec."""
+    if edit_spec is None:
+        return 0.0
+    if hasattr(edit_spec, "model_dump"):
+        data = edit_spec.model_dump(mode="json")
+    elif isinstance(edit_spec, dict):
+        data = edit_spec
+    else:
+        return 0.0
+    total = 0.0
+    for cue in data.get("audio_cues") or []:
+        if not isinstance(cue, dict):
+            continue
+        dur = float(cue.get("duration_sec") or 0)
+        hint = cue.get("model_hint") or "elevenlabs_sfx_v3"
+        if hint == "mirelo_sfx_v2":
+            total += estimate_v2a_cost_usd(dur)
+        else:
+            total += estimate_sfx_cue_cost_usd(dur)
+    for cut in data.get("cuts") or []:
+        if isinstance(cut, dict) and cut.get("require_video_sync_sfx"):
+            total += estimate_v2a_cost_usd(float(default_clip_sec))
+    return total
 
 
 def estimate_uncached_i2v_usd(

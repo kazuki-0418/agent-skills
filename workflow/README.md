@@ -224,6 +224,20 @@ python -m workflow.production --draft-json draft.json --brief workflow/templates
 
 `--checkpoint-db` は Gate 2/4 の `interrupt()` 再開に必須。`--resume` / `--production-resume` は `Command(resume=…)` 用（`true` または `{"approved":true}`; `{"approved":false}` は却下）。`--vault` を付けると script パイプラインと同じ `mistakes/` に制作失敗を書き、Gate 2/4 承認時は `winners/` に再現パラメータを書き、完了時は `state/production-tags/` に tags サイドカーを保存する。次回実行時は `mistakes/`・`winners/` と（あれば）`state/production-memory-index.md` を読み戻す。公開後は `python -m workflow.production --join-metrics metrics.json --vault …` で tags と実測を結合し、`--consolidate --vault …` でオフライン蒸留（`playbooks/` と `05-reel-production-specs.md` は自動更新しない）。課金 API は executor 注入で差し替え可能。既定の画像／I2V は **fal.ai**（`workflow/production/providers/`: Nano Banana + Kling 4.0 Flash、`FAL_KEY`、Queue `queue.fal.run`）。**Gate 3** では uncached I2V のみを対象に、`max_run_budget_usd`（既定 **$5.00**／reel）を超える見積もりなら **paid POST 前**に `FalBudgetExceededError` で停止する。見積もりは **`FAL_KEY` ありなら live** `POST https://api.fal.ai/v1/models/pricing/estimate?expand=account_pricing`、未設定なら検証済みローカル単価（`gate3_require_live_pricing` で live 必須化可）。価格不能レスポンスは `$0` にせず `FalUnpriceableError` で fail-closed。**並列バッチ**は `FalQueueAdapter.submit_i2v_batch`（最大 16 カット、検証後に並列 submit、任意 `?fal_webhook=`）。**fal Assets** は `fal_assets.py` の canpitch 登録ハンドルと `$fal_ref` ビルダー（manifest の任意 `hero_asset_handle` / cut の `start_frame_asset_id`）。`pytest` は fake executor のみでオフライン。
 
+#### 3 層制作アーキテクチャ（Script / retention_plan / edit_spec）
+
+| 層 | モジュール | Gate | 内容 |
+|---|---|---|---|
+| **Script** | `manifest.CutI2VSpec` | Gate 1 | 台本由来の `timing_sec` / `spoken_line` / `on_screen_text` / `i2v_prompt` / `motion_notes` と任意 `audio_soundscape` |
+| **retention_plan** | `editing_specs.RetentionPlan` | Gate 1（任意） | hook 0–3s の visual/text/audio 3 点、`body` の 2–4s 割り込み、`payoff` / `cta`（CTA ≤4.5s）。3s 超の無音ストレッチ禁止 |
+| **edit_spec** | `editing_specs.EditSpec` | Gate 3–4 | カットごとの tempo / Remotion `TransitionSeries` / カメラモーション / テキストアニメ / `mute_source_i2v_audio` / 任意 Mirelo V2A |
+
+`ProductionManifest` に `retention_plan` と `edit_spec` を **optional** で載せる（未指定時は従来どおり）。Remotion 用 JSON は `export_remotion_timeline_props(manifest)`（fps=30、トランジション overlap を差し引いた `durationInFrames`）。
+
+**fal.ai 音・SFX（Gate 3）**: `elevenlabs/sound-effects/v3`（`submit_sfx`、$0.002/s、最大 30s、`loop` 可）と opt-in `mirelo-ai/sfx2.0/video-to-audio`（`submit_video_to_audio`、`preserve_speech=false`、`num_samples=1`）。音キューは `IdempotencyCache.audio_cue_key` で冪等キャッシュ。Gate 3 見積もりは I2V に加え `edit_spec.audio_cues` と `require_video_sync_sfx` カットを `max_run_budget_usd` 判定に含める。
+
+**Gate 4 音 QA**: Kling 生音は全カット `mute_source_i2v_audio=true` 必須。`require_video_call_join_sfx` 時は 0.5s 付近の join SFX。`ffmpeg silencedetect`（≤-50 dB）で 1.0s 以上の無音を FAIL。sidecar の `integrated_lufs` があれば **-14 LUFS** 目標（±2）を検証。
+
 ## ドメインを差し替える
 
 `DraftModel` を継承して `DomainSpec` を作り、`build_graph` に渡す。`title`、`tags`、`created`、`wikilinks`、`evidence`、`claims` は `DraftModel` から引き継ぐ。ノードとグラフは変更しない。`--domain` で選べるようにするには、`schemas.py` の `DOMAINS` に加える。

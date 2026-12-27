@@ -13,8 +13,17 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 from urllib.parse import urlencode, urljoin
 
-from .constants import FAL_I2V_MAX_DURATION_SEC, FAL_I2V_MIN_DURATION_SEC, FAL_QUEUE_BASE
-from .cost import estimate_i2v_clip_cost_usd
+from .constants import (
+    FAL_I2V_MAX_DURATION_SEC,
+    FAL_I2V_MIN_DURATION_SEC,
+    FAL_QUEUE_BASE,
+    FAL_SFX_MAX_DURATION_SEC,
+    FAL_SFX_MODEL,
+    FAL_V2A_MODEL,
+    FAL_V2A_NUM_SAMPLES,
+    FAL_V2A_PRESERVE_SPEECH,
+)
+from .cost import estimate_i2v_clip_cost_usd, estimate_sfx_cue_cost_usd, estimate_v2a_cost_usd
 
 
 class FalValidationError(ValueError):
@@ -127,8 +136,20 @@ def estimate_cost_local(items: list[dict[str, Any]]) -> FalPricingEstimateResult
         inp = item.get("input") if isinstance(item.get("input"), dict) else item
         duration = inp.get("duration") if isinstance(inp, dict) else None
         if duration is None:
+            duration = (
+                inp.get("duration_seconds")
+                if isinstance(inp, dict)
+                else None
+            )
+        if duration is None:
             duration = item.get("duration_sec", 4)
-        cost = estimate_i2v_clip_cost_usd(float(duration))
+        endpoint_norm = endpoint_id.strip().lower()
+        if endpoint_norm == FAL_SFX_MODEL or "sound-effects" in endpoint_norm:
+            cost = estimate_sfx_cue_cost_usd(float(duration), endpoint_id=endpoint_id)
+        elif endpoint_norm == FAL_V2A_MODEL or "video-to-audio" in endpoint_norm:
+            cost = estimate_v2a_cost_usd(float(duration))
+        else:
+            cost = estimate_i2v_clip_cost_usd(float(duration))
         raw_line = {"endpoint_id": endpoint_id, "cost_usd": cost, "source": "local_rates"}
         lines.append(FalPricingEstimateLine(endpoint_id=endpoint_id, cost_usd=cost, raw=raw_line))
         total += cost
@@ -309,6 +330,67 @@ class FalQueueAdapter:
             response_url=str(response_url) if response_url else None,
             raw=parsed,
         )
+
+    @staticmethod
+    def validate_sfx_input(
+        *,
+        prompt: str,
+        duration_sec: float,
+        loop: bool = False,
+    ) -> dict[str, Any]:
+        if not (prompt or "").strip():
+            raise FalValidationError("prompt must be non-empty for SFX")
+        duration = float(duration_sec)
+        if duration <= 0 or duration > FAL_SFX_MAX_DURATION_SEC:
+            raise FalValidationError(
+                f"duration_sec must be in (0, {FAL_SFX_MAX_DURATION_SEC}] for ElevenLabs SFX v3"
+            )
+        return {"text": prompt.strip(), "duration_seconds": duration, "loop": bool(loop)}
+
+    def submit_sfx(
+        self,
+        *,
+        prompt: str,
+        duration_sec: float,
+        loop: bool = False,
+        endpoint_id: str = FAL_SFX_MODEL,
+        webhook_url: str | None = None,
+    ) -> FalSubmitResponse:
+        payload = self.validate_sfx_input(prompt=prompt, duration_sec=duration_sec, loop=loop)
+        return self.submit(endpoint_id, payload, webhook_url=webhook_url)
+
+    @staticmethod
+    def validate_video_to_audio_input(
+        *,
+        video_url: str,
+        duration_sec: float | None = None,
+    ) -> dict[str, Any]:
+        url = (video_url or "").strip()
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise FalValidationError("video_url must be an https URL for Mirelo video-to-audio")
+        payload: dict[str, Any] = {
+            "video_url": url,
+            "num_samples": FAL_V2A_NUM_SAMPLES,
+            "preserve_speech": FAL_V2A_PRESERVE_SPEECH,
+        }
+        if duration_sec is not None:
+            duration = float(duration_sec)
+            if duration <= 0:
+                raise FalValidationError("duration_sec must be positive when provided for V2A")
+            payload["duration"] = duration
+        return payload
+
+    def submit_video_to_audio(
+        self,
+        *,
+        video_url: str,
+        duration_sec: float | None = None,
+        endpoint_id: str = FAL_V2A_MODEL,
+        webhook_url: str | None = None,
+    ) -> FalSubmitResponse:
+        payload = self.validate_video_to_audio_input(video_url=video_url, duration_sec=duration_sec)
+        return self.submit(endpoint_id, payload, webhook_url=webhook_url)
 
     def submit_i2v(
         self,

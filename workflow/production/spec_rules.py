@@ -8,6 +8,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..domains.canpitch_reel import CanpitchReelScriptDraft
+from .editing_specs import (
+    EditSpec,
+    RetentionPlan,
+    validate_edit_spec_alignment,
+    validate_retention_plan,
+)
 from .manifest import CutI2VSpec, ProductionManifest
 from .providers.constants import (
     FAL_I2V_MODEL,
@@ -368,8 +374,29 @@ def validate_and_build_manifest(
         errors.extend(_check_audio_soundscape(pre_production_brief, require_join=True))
         errors.extend(_check_anti_repetition_and_primary_source(draft, pre_production_brief, vault_context))
 
+    retention_plan: RetentionPlan | None = None
+    if draft.get("retention_plan") is not None:
+        try:
+            retention_plan = RetentionPlan.model_validate(draft["retention_plan"])
+        except Exception as exc:
+            errors.append(f"retention_plan schema invalid: {exc}")
+            return None, errors
+        errors.extend(validate_retention_plan(retention_plan))
+
+    edit_spec: EditSpec | None = None
+    if draft.get("edit_spec") is not None:
+        try:
+            edit_spec = EditSpec.model_validate(draft["edit_spec"])
+        except Exception as exc:
+            errors.append(f"edit_spec schema invalid: {exc}")
+            return None, errors
+
+    script_payload = dict(draft)
+    script_payload.pop("retention_plan", None)
+    script_payload.pop("edit_spec", None)
+
     try:
-        script = CanpitchReelScriptDraft.model_validate(draft)
+        script = CanpitchReelScriptDraft.model_validate(script_payload)
     except Exception as exc:  # pydantic ValidationError
         errors.append(f"draft fails CanpitchReelScriptDraft schema: {exc}")
         return None, errors
@@ -413,6 +440,14 @@ def validate_and_build_manifest(
         errors.append("requires_one_cut_prototype but no beats")
         return None, errors
 
+    errors.extend(
+        validate_edit_spec_alignment(
+            edit_spec, cut_indexes=[c.cut_index for c in cuts]
+        )
+    )
+    if errors:
+        return None, errors
+
     provider_value = canonical_media_provider(provider)
     visual_rules = str((pre_production_brief or {}).get("visual_rules") or "").strip() or None
     soundscape_raw = (pre_production_brief or {}).get("audio_soundscape")
@@ -430,6 +465,8 @@ def validate_and_build_manifest(
         visual_rules=visual_rules,
         max_i2v_retries_per_cut=MAX_I2V_RETRIES_PER_CUT,
         audio_soundscape=audio_soundscape,
+        retention_plan=retention_plan,
+        edit_spec=edit_spec,
         made_with_ai_required=spec_profile == "w53_plus",
         cuts=cuts,
         expected_spoken_lines=spoken_lines,
