@@ -40,6 +40,14 @@ class CutI2VSpec(BaseModel):
         default=None,
         description="Optional fal Asset id for this cut's start still (registry lookup)",
     )
+    fal_asset_id: str | None = Field(
+        default=None,
+        description="Optional fal Asset id (alias of start_frame when set alone)",
+    )
+    fal_character_id: str | None = Field(
+        default=None,
+        description="Optional fal character/entity id for $fal_ref entity payloads",
+    )
 
     @property
     def buzzy_i2v_prompt(self) -> str:
@@ -84,6 +92,14 @@ class ProductionManifest(BaseModel):
     hero_asset_handle: str | None = Field(
         default=None,
         description="Optional registered fal hero handle (e.g. canpitch-hero-base)",
+    )
+    fal_asset_id: str | None = Field(
+        default=None,
+        description="Manifest-level default fal Asset id for I2V start frames",
+    )
+    fal_character_id: str | None = Field(
+        default=None,
+        description="Manifest-level default fal character/entity id",
     )
     audio_soundscape: dict[str, Any] | None = None
     made_with_ai_required: bool = True

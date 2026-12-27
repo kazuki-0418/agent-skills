@@ -208,6 +208,21 @@ def test_historical_manifest_without_asset_fields_still_loads():
     assert manifest.cuts[0].start_frame_asset_id is None
 
 
+def test_parse_pricing_rejects_partial_estimate():
+    from workflow.production.providers.fal_adapter import FalQueueAdapter
+
+    with pytest.raises(FalValidationError, match="partial"):
+        FalQueueAdapter._parse_pricing_response(
+            {
+                "cost_total": 0.0,
+                "per_request": [
+                    {"endpoint_id": FAL_I2V_MODEL, "status": "partial", "cost_total": None}
+                ],
+            },
+            expected_item_count=1,
+        )
+
+
 def test_parse_live_fal_pricing_response_cost_total_and_per_request():
     from workflow.production.providers.fal_adapter import FalQueueAdapter
 
@@ -216,9 +231,10 @@ def test_parse_live_fal_pricing_response_cost_total_and_per_request():
             "cost_total": 2.46,
             "cost_subtotal": 2.46,
             "pricing_mode": "account",
+            "status": "ok",
             "per_request": [
-                {"endpoint_id": FAL_I2V_MODEL, "cost_total": 1.23},
-                {"endpoint_id": FAL_I2V_MODEL, "cost_total": 1.23},
+                {"endpoint_id": FAL_I2V_MODEL, "cost_total": 1.23, "status": "ok"},
+                {"endpoint_id": FAL_I2V_MODEL, "cost_total": 1.23, "status": "ok"},
             ],
         }
     )
@@ -237,9 +253,13 @@ def test_estimate_cost_local_and_api_parsing():
 
     adapter = FalQueueAdapter(api_key="test-key")
     body = {
-        "total_cost_usd": 1.23,
+        "total_cost_usd": 2.46,
         "pricing_mode": "account",
-        "items": [{"endpoint_id": FAL_I2V_MODEL, "cost_usd": 1.23}],
+        "status": "ok",
+        "items": [
+            {"endpoint_id": FAL_I2V_MODEL, "cost_usd": 1.23, "status": "ok"},
+            {"endpoint_id": FAL_I2V_MODEL, "cost_usd": 1.23, "status": "ok"},
+        ],
     }
 
     def _ok(_method, _url, **kwargs):
@@ -247,9 +267,9 @@ def test_estimate_cost_local_and_api_parsing():
 
     with patch.object(adapter, "_request", side_effect=_ok):
         parsed = adapter.estimate_cost(items, account_pricing=True)
-    assert parsed.total_cost_usd == pytest.approx(1.23)
+    assert parsed.total_cost_usd == pytest.approx(2.46)
     assert parsed.pricing_mode == "account"
-    assert parsed.items[0].endpoint_id == FAL_I2V_MODEL
+    assert len(parsed.items) == 2
 
 
 def test_gate3_budget_guard_blocks_before_paid_calls(tmp_path):
@@ -326,7 +346,15 @@ def test_estimate_cost_expand_account_pricing_query():
 
     def _req(method, url, **kwargs):
         seen.append(url)
-        return 200, {"total_cost_usd": 0.0, "items": []}, {}
+        return (
+            200,
+            {
+                "status": "ok",
+                "total_cost_usd": 0.376,
+                "items": [{"endpoint_id": FAL_I2V_MODEL, "cost_usd": 0.376, "status": "ok"}],
+            },
+            {},
+        )
 
     with patch.object(adapter, "_request", side_effect=_req):
         adapter.estimate_cost(

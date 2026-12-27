@@ -96,7 +96,7 @@ def test_gate3_ambiguous_api_writes_mistakes(vault, tmp_path):
     from workflow.production.budget import AmbiguousPaidAPIError
 
     class BoomI2V(FakeI2VGenerator):
-        def generate_clip(self, cut, *, artifact_dir, reference_hash):
+        def generate_clip(self, cut, *, artifact_dir, reference_hash, fal_request=None):
             raise AmbiguousPaidAPIError("duplicate charge id")
 
     executors = ProductionExecutors(

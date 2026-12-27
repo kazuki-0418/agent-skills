@@ -25,8 +25,16 @@ class FalQueueError(RuntimeError):
     """Transient or terminal queue failure."""
 
 
+class FalUnpriceableError(FalValidationError):
+    """Pricing estimate cannot price one or more requested endpoints (fail-closed)."""
+
+
 FAL_PRICING_ESTIMATE_BASE = "https://api.fal.ai/v1/models/pricing/estimate"
 FAL_I2V_BATCH_MAX_ITEMS = 16
+
+_INCOMPLETE_PRICING_STATUSES = frozenset(
+    {"partial", "not_supported", "error", "failed", "failure", "unsupported"}
+)
 
 
 @dataclass(frozen=True)
@@ -326,6 +334,12 @@ class FalQueueAdapter:
         webhook_url: str | None = None,
     ) -> list[FalI2VBatchItemResult]:
         """Validate all items, then submit concurrently (no blind POST retries)."""
+        if max_batch_size > FAL_I2V_BATCH_MAX_ITEMS:
+            raise ValueError(
+                f"max_batch_size={max_batch_size} exceeds fal.ai hard cap {FAL_I2V_BATCH_MAX_ITEMS}"
+            )
+        if max_batch_size < 1:
+            raise ValueError("max_batch_size must be at least 1")
         if len(requests) > max_batch_size:
             raise FalValidationError(
                 f"batch size {len(requests)} exceeds max_batch_size={max_batch_size}"
@@ -431,7 +445,47 @@ class FalQueueAdapter:
             return None
 
     @staticmethod
-    def _parse_pricing_response(parsed: dict[str, Any]) -> FalPricingEstimateResult:
+    def _validate_pricing_completeness(
+        parsed: dict[str, Any],
+        *,
+        lines: list[FalPricingEstimateLine],
+        total: float,
+        expected_item_count: int,
+    ) -> None:
+        top_status = str(parsed.get("status") or "").strip().lower()
+        if top_status in _INCOMPLETE_PRICING_STATUSES:
+            raise FalValidationError(f"incomplete fal pricing estimate (status={top_status!r})")
+        top_error = parsed.get("error")
+        if top_error:
+            raise FalValidationError(f"fal pricing estimate error: {top_error!r}")
+        warnings = parsed.get("warnings") or []
+        if warnings:
+            raise FalValidationError(f"fal pricing estimate warnings: {warnings!r}")
+
+        for line in lines:
+            raw = line.raw
+            status = str(raw.get("status") or "").strip().lower()
+            if status in _INCOMPLETE_PRICING_STATUSES:
+                raise FalValidationError(
+                    f"incomplete fal pricing line for {line.endpoint_id!r} (status={status!r})"
+                )
+            item_error = raw.get("error")
+            if item_error:
+                raise FalValidationError(f"fal pricing line error: {item_error!r}")
+
+        if expected_item_count > 0 and len(lines) < expected_item_count:
+            raise FalUnpriceableError(
+                f"fal pricing estimate returned {len(lines)} line(s), expected {expected_item_count}"
+            )
+        if expected_item_count > 0 and total <= 0.0:
+            raise FalUnpriceableError("fal pricing estimate total is zero for a non-empty request")
+
+    @staticmethod
+    def _parse_pricing_response(
+        parsed: dict[str, Any],
+        *,
+        expected_item_count: int = 0,
+    ) -> FalPricingEstimateResult:
         total_raw = (
             parsed.get("total_cost_usd"),
             parsed.get("total_cost"),
@@ -490,6 +544,12 @@ class FalQueueAdapter:
             summed = sum(line.cost_usd for line in lines)
             if summed > 0:
                 total = summed
+        FalQueueAdapter._validate_pricing_completeness(
+            parsed,
+            lines=lines,
+            total=total,
+            expected_item_count=expected_item_count,
+        )
         return FalPricingEstimateResult(
             total_cost_usd=total,
             items=tuple(lines),
@@ -528,4 +588,4 @@ class FalQueueAdapter:
         )
         if not isinstance(parsed, dict):
             raise FalQueueError("unexpected pricing estimate response")
-        return self._parse_pricing_response(parsed)
+        return self._parse_pricing_response(parsed, expected_item_count=len(items))

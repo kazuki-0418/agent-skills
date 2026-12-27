@@ -24,6 +24,7 @@ class I2VGenerator(Protocol):
         *,
         artifact_dir: Path,
         reference_hash: str,
+        fal_request: dict[str, Any] | None = None,
     ) -> Path: ...
 
     def credit_cost(self) -> float: ...
@@ -96,8 +97,17 @@ class FakeI2VGenerator:
     def __init__(self, *, cost: float = 10.0, calls: list[str] | None = None) -> None:
         self.cost = cost
         self.calls = calls if calls is not None else []
+        self.fal_requests: list[dict[str, Any] | None] = []
 
-    def generate_clip(self, cut: CutI2VSpec, *, artifact_dir: Path, reference_hash: str) -> Path:
+    def generate_clip(
+        self,
+        cut: CutI2VSpec,
+        *,
+        artifact_dir: Path,
+        reference_hash: str,
+        fal_request: dict[str, Any] | None = None,
+    ) -> Path:
+        self.fal_requests.append(fal_request)
         self.calls.append(f"i2v:{cut.cut_index}:{reference_hash}")
         path = artifact_dir / f"cut_{cut.cut_index}_i2v.mp4"
         path.write_bytes(b"FAKE_I2V_MP4")

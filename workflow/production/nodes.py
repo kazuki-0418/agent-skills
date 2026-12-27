@@ -16,8 +16,9 @@ from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache
 from .idempotency_keys import resolve_i2v_cached_artifact
 from .manifest import ProductionManifest
-from .providers.cost import estimate_uncached_i2v_usd
-from .providers.fal_adapter import FalPricingEstimateResult
+from .providers.fal_adapter import FalQueueAdapter, FalUnpriceableError
+from .providers.gate3_pricing import gate3_i2v_estimate_usd
+from .providers.i2v_fal_inputs import resolve_i2v_fal_request_inputs
 from .providers.manifest_compat import coerce_production_manifest
 from .qa import MechanicalRenderVerifier, RenderVerifier
 from .cli_support import keyframe_reference_hash, parse_gate_resume
@@ -229,32 +230,12 @@ def cheap_stage_approval_node(state: ProductionState) -> dict[str, Any]:
     }
 
 
-def _resolve_gate3_i2v_estimate_usd(
-    *,
-    manifest: ProductionManifest,
-    uncached_cut_count: int,
-    cost_estimator: Callable[[ProductionManifest, int], FalPricingEstimateResult | float] | None,
-) -> tuple[float, str]:
-    if uncached_cut_count <= 0:
-        return 0.0, "none"
-    if cost_estimator is not None:
-        estimate = cost_estimator(manifest, uncached_cut_count)
-        if isinstance(estimate, FalPricingEstimateResult):
-            return estimate.total_cost_usd, estimate.pricing_mode
-        return float(estimate), "injected"
-    total = estimate_uncached_i2v_usd(
-        uncached_cut_count=uncached_cut_count,
-        duration_sec_per_cut=float(manifest.default_i2v_duration_sec),
-        endpoint_id=manifest.video_model,
-    )
-    return total, "local_rates"
-
-
 def paid_generation_node(
     state: ProductionState,
     *,
     executors: ProductionExecutors | None = None,
-    cost_estimator: Callable[[ProductionManifest, int], FalPricingEstimateResult | float] | None = None,
+    cost_estimator: Callable[..., Any] | None = None,
+    fal_adapter: FalQueueAdapter | None = None,
     i2v_max_workers: int = 8,
 ) -> dict[str, Any]:
     """Gate 3: paid I2V, voice, Remotion with idempotency and budget caps."""
@@ -306,8 +287,8 @@ def paid_generation_node(
         except AmbiguousPaidAPIError:
             raise
         rel = str(artifact_path.relative_to(root))
-        cache.put_completed(cache_key, rel)
         budget.charge(cost, label=label)
+        cache.put_completed(cache_key, rel)
         return rel
 
     try:
@@ -334,10 +315,12 @@ def paid_generation_node(
 
         uncached_count = sum(1 for job in i2v_jobs if job["prefilled"] is None)
         max_run_budget_usd = float(state.get("max_run_budget_usd", 5.0))
-        estimated_usd, pricing_mode = _resolve_gate3_i2v_estimate_usd(
-            manifest=manifest,
-            uncached_cut_count=uncached_count,
+        estimated_usd, pricing_mode = gate3_i2v_estimate_usd(
+            manifest,
+            uncached_count,
             cost_estimator=cost_estimator,
+            fal_adapter=fal_adapter,
+            require_live_pricing=bool(state.get("gate3_require_live_pricing")),
         )
         if estimated_usd > max_run_budget_usd:
             detail = (
@@ -354,18 +337,27 @@ def paid_generation_node(
 
         pending = [job for job in i2v_jobs if job["prefilled"] is None]
         i2v_unit_cost = ex.i2v.credit_cost()
-        for job in pending:
+        if pending:
             budget.ensure_can_charge(
-                i2v_unit_cost,
-                label=f"i2v cut {job['cut'].cut_index}",
+                i2v_unit_cost * len(pending),
+                label=f"i2v batch ({len(pending)} uncached cut(s))",
             )
 
         def _generate_clip_only(job: dict[str, Any]) -> tuple[int, str, str]:
             cut = job["cut"]
             ref_hash = job["ref_hash"]
+            fal_request = resolve_i2v_fal_request_inputs(
+                manifest=manifest,
+                cut=cut,
+                artifact_dir=root,
+                keyframe_paths=keyframe_paths,
+            )
             try:
                 artifact_path = ex.i2v.generate_clip(
-                    cut, artifact_dir=root, reference_hash=ref_hash
+                    cut,
+                    artifact_dir=root,
+                    reference_hash=ref_hash,
+                    fal_request=fal_request,
                 )
             except AmbiguousPaidAPIError:
                 budget.record_retry(f"cut_{cut.cut_index}")
@@ -378,8 +370,8 @@ def paid_generation_node(
             if cached:
                 cut_results[idx] = str(cached)
                 return
-            cache.put_completed(write_key, rel)
             budget.charge(i2v_unit_cost, label=f"i2v cut {idx}")
+            cache.put_completed(write_key, rel)
             cut_results[idx] = rel
 
         if pending:
@@ -395,11 +387,8 @@ def paid_generation_node(
 
             if workers == 1:
                 for job in pending:
-                    try:
-                        idx, write_key, rel = _generate_clip_only(job)
-                        _process_generated(idx, write_key, rel)
-                    except BaseException as exc:
-                        i2v_errors.append(exc)
+                    idx, write_key, rel = _generate_clip_only(job)
+                    _process_generated(idx, write_key, rel)
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     futures = {pool.submit(_generate_clip_only, job): job for job in pending}
@@ -454,6 +443,17 @@ def paid_generation_node(
                 artifact_dir=root,
             ),
         )
+    except FalUnpriceableError as exc:
+        detail = str(exc)
+        return {
+            "credits_spent": budget.credits_spent,
+            "paid_retry_counts": budget.retry_counts,
+            "cut_video_paths": cut_paths,
+            "next_node": "end",
+            "outcome": "BUDGET_EXCEEDED",
+            "failures": [make_production_failure(node, "BUDGET_EXCEEDED", detail)],
+            **_hist(state, node, detail),
+        }
     except FalBudgetExceededError as exc:
         detail = str(exc)
         return {
