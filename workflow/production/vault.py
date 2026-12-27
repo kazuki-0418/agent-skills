@@ -14,6 +14,7 @@ from ..state import Failure
 from .learning import (
     build_production_tags,
     compose_winning_recipe,
+    load_competitor_research_context,
     load_distilled_memory_context,
     load_winners_context,
     persist_production_tags,
@@ -95,6 +96,8 @@ def _context_priority(note: dict[str, str]) -> tuple[int, str]:
         return (1, note.get("path", ""))
     if kind == "agents":
         return (2, note.get("path", ""))
+    if kind in ("competitor_playbook", "competitor_breakdown"):
+        return (2, note.get("path", ""))
     if kind == "playbooks":
         return (3, note.get("path", ""))
     if kind == "wiki":
@@ -134,9 +137,13 @@ def load_production_vault_context(
     max_chars = reader.max_chars
     index_budget = min(4_000, max(500, max_chars // 5))
     winners_budget = min(6_000, max(500, max_chars // 4))
+    competitor_budget = min(5_000, max(500, max_chars // 5))
 
     prioritized: list[dict[str, str]] = []
     prioritized.extend(load_distilled_memory_context(vault_root, max_chars=index_budget))
+    prioritized.extend(
+        load_competitor_research_context(vault_root, max_chars=competitor_budget)
+    )
     prioritized.extend(load_winners_context(vault_root, topic, limit=3, max_chars=winners_budget))
 
     reserved = sum(len(note.get("content", "")) for note in prioritized)

@@ -46,6 +46,22 @@ class PostPublishMetrics(BaseModel):
         return normalize_skip_rate(self.skip_rate)
 
 
+class VisualBreakdown6Items(BaseModel):
+    """Six vertical 9:16 directing axes for winners and competitor breakdowns."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
+
+    pacing: str = Field(min_length=1, description="カット尺のリズム")
+    framing_z_axis: str = Field(min_length=1, description="ショットサイズと Z 軸")
+    eyeline_reaction: str = Field(min_length=1, description="視線とリアクション")
+    vertical_stack: str = Field(min_length=1, description="縦配置: 目・主役・字幕")
+    audio_silence: str = Field(min_length=1, description="音と間の設計")
+    emotional_peak: str = Field(
+        min_length=1,
+        description="視聴者の心が動いた瞬間＋コメント根拠",
+    )
+
+
 class ProductionTagsRecord(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -61,6 +77,7 @@ class ProductionTagsRecord(BaseModel):
     winner_log: str | None = None
     outcome: str | None = None
     recorded_at: str | None = None
+    visual_breakdown: VisualBreakdown6Items | None = None
 
     @field_validator("buzzy_cut_count", mode="before")
     @classmethod

@@ -138,6 +138,7 @@ def production_spec_gate_node(state: ProductionState) -> dict[str, Any]:
         pre_production_brief=state.get("pre_production_brief"),
         spec_profile=state.get("spec_profile", "w53_plus"),
         spec_path=spec_path,
+        vault_context=list(state.get("vault_context") or []),
     )
     if errors:
         reason = "; ".join(errors)
@@ -235,7 +236,10 @@ def paid_generation_node(
     budget = BudgetGuard(
         max_credits=state.get("max_credits", 500.0),
         credits_spent=state.get("credits_spent", 0.0),
-        per_cut_retry_limit=state.get("per_cut_retry_limit", 2),
+        per_cut_retry_limit=state.get(
+            "per_cut_retry_limit",
+            (state.get("production_manifest") or {}).get("max_i2v_retries_per_cut", 3),
+        ),
         retry_counts=dict(state.get("paid_retry_counts") or {}),
     )
 

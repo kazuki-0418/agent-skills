@@ -11,5 +11,11 @@ guardrails:
   - "会議のライブ練習がアプリでできると示唆しない"
 format_constraint: "inner_voice_picture_drama の軽量な文字・手元ビジュアル。アニメーションや重い演出は使わない。"
 primary_source_evidence: "X投稿で「会議で突然意見を求められてYesしか出ず、あとから本音が浮かぶ」当事者の一次声。"
+visual_rules: "主人公は紺のジャケット・黒髪ボブ・自宅デスクの同じ照明。カット間で服と背景を変えない。"
+audio_soundscape:
+  ambient_or_diegetic: "薄い室内ノイズと0.5s video-call join chime"
+  pre_speech_pause: true
+i2v_long_segment_justified_cut_indices:
+  - 1
 # Optional: マーケ分析部長が公開前に埋める。generator / critic は値を作らない。
 pre_publish_thresholds: null

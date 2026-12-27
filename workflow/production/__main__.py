@@ -50,7 +50,7 @@ def _run_pipeline(argv: list[str] | None) -> int:
         help="W53+ enforces 0.5s video-call join SFX in QA manifest",
     )
     parser.add_argument("--max-credits", type=float, default=500.0)
-    parser.add_argument("--per-cut-retry-limit", type=int, default=2)
+    parser.add_argument("--per-cut-retry-limit", type=int, default=3)
     parser.add_argument(
         "--checkpoint-db",
         metavar="PATH",

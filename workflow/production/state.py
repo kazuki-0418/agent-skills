@@ -68,6 +68,7 @@ class ProductionState(TypedDict, total=False):
     winner_logs: list[str]
     gate2_winner_log: str | None
     production_tags: dict[str, Any] | None
+    visual_breakdown: dict[str, Any] | None
 
     # Gate 1
     production_manifest: dict[str, Any] | None
@@ -111,7 +112,7 @@ def initial_production_state(
     spec_path: str | None = None,
     spec_profile: Literal["w53_plus", "legacy"] = "w53_plus",
     max_credits: float = 500.0,
-    per_cut_retry_limit: int = 2,
+    per_cut_retry_limit: int = 3,
     run_id: str | None = None,
     thread_id: str | None = None,
 ) -> ProductionState:
@@ -138,6 +139,7 @@ def initial_production_state(
         winner_logs=[],
         gate2_winner_log=None,
         production_tags=None,
+        visual_breakdown=None,
         production_manifest=None,
         gate1_errors=[],
         keyframe_paths=[],
