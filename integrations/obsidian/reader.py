@@ -284,8 +284,9 @@ class VaultReader:
         Priority: the topic's wiki notes, AGENTS.md, playbooks, related mistakes, related wiki
         notes. One note may use a third of the budget, so a huge one cannot crowd out the rest.
         When ``recent_wiki_count`` > 0, up to that many newest saved reel scripts (``canpitch-reel-script``
-        tag, excluding index) are appended after that pass using only remaining budget, each with
-        ``recent_reel_script_rank`` (1 = newest), so mistakes guardrails keep priority.
+        tag, excluding index) are loaded after pinned/topic mistakes and before runtime failure logs,
+        each with ``recent_reel_script_rank`` (1 = newest), so repetition checks are never starved by
+        ``mistakes/`` runtime logs.
         """
         searches = [topic, *queries]
         ranked: list[tuple[tuple, VaultNote]] = []
@@ -317,8 +318,6 @@ class VaultReader:
             return (fm if fm is not None else mtime, mtime, note.path)
 
         runtime_ranked = sorted(runtime_mistakes, key=_runtime_sort_key, reverse=True)
-        for note in runtime_ranked:
-            ranked.append(((3, 1, note.path), note))
 
         recent_notes: list[VaultNote] = []
         if recent_wiki_count > 0:
@@ -326,22 +325,15 @@ class VaultReader:
         recent_ranks = {note.path: str(rank) for rank, note in enumerate(recent_notes, start=1)}
 
         context, remaining = [], self.max_chars
-        runtime_left = len(runtime_ranked)
         per_note_cap = max(self.max_chars // 3, 1)
         for _, note in ranked:
-            if note.kind == "mistakes" and _is_runtime_failure_log(note):
-                # Split only the remaining budget across runtime failure logs (newest first).
-                limit = min(remaining, per_note_cap, max(remaining // runtime_left, 1))
-                runtime_left -= 1
-            elif note.kind == "mistakes":
-                # Permanent guardrails: full per-note cap, never divided by failure-log count.
-                limit = min(remaining, per_note_cap)
-            else:
-                limit = min(remaining, per_note_cap)
+            # Permanent guardrails and topic-related notes (runtime logs are handled last).
+            limit = min(remaining, per_note_cap)
             content = _trim(note.body.strip(), limit)
             if content:
                 context.append({"path": note.path, "kind": note.kind, "content": content})
                 remaining -= len(content)
+
         if recent_ranks:
             for item in context:
                 if rank := recent_ranks.get(item["path"]):
@@ -363,4 +355,16 @@ class VaultReader:
                     )
                     remaining -= len(content)
                     seen.add(note.path)
+
+        runtime_left = len(runtime_ranked)
+        for note in runtime_ranked:
+            if remaining <= 0:
+                break
+            # Split only the remaining budget across runtime failure logs (newest first).
+            limit = min(remaining, per_note_cap, max(remaining // runtime_left, 1))
+            runtime_left -= 1
+            content = _trim(note.body.strip(), limit)
+            if content:
+                context.append({"path": note.path, "kind": note.kind, "content": content})
+                remaining -= len(content)
         return context

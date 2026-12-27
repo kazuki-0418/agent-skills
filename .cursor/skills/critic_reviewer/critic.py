@@ -7,6 +7,7 @@ or run it as a script. It does not depend on the ``workflow`` package.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import os
 import re
@@ -334,14 +335,61 @@ def build_cli_command(
 
 
 _CLI_TELEMETRY_KEYS = ("usage", "total_cost_usd", "duration_ms")
-_last_cli_metadata: dict[str, Any] | None = None
+_cli_metadata_accumulator: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar(
+    "_cli_metadata_accumulator", default=None
+)
+
+
+def _metadata_accumulator() -> list[dict[str, Any]]:
+    acc = _cli_metadata_accumulator.get()
+    if acc is None:
+        acc = []
+        _cli_metadata_accumulator.set(acc)
+    return acc
+
+
+def _aggregate_cli_metadata(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    if not entries:
+        return None
+    usage_totals: dict[str, int | float] = {}
+    total_cost = 0.0
+    saw_cost = False
+    total_duration = 0
+    saw_duration = False
+    for entry in entries:
+        if (cost := entry.get("total_cost_usd")) is not None:
+            total_cost += float(cost)
+            saw_cost = True
+        if (duration := entry.get("duration_ms")) is not None:
+            total_duration += int(duration)
+            saw_duration = True
+        usage = entry.get("usage")
+        if isinstance(usage, Mapping):
+            for key, value in usage.items():
+                if isinstance(value, (int, float)):
+                    usage_totals[key] = type(value)(usage_totals.get(key, 0)) + value
+                else:
+                    usage_totals[key] = value
+    meta: dict[str, Any] = {}
+    if usage_totals:
+        meta["usage"] = usage_totals
+    if saw_cost:
+        meta["total_cost_usd"] = total_cost
+    if saw_duration:
+        meta["duration_ms"] = total_duration
+    return meta or None
 
 
 def consume_cli_metadata() -> dict[str, Any] | None:
-    """Telemetry from the most recent ``run_claude_cli`` call, if the JSON envelope included it."""
-    global _last_cli_metadata
-    meta, _last_cli_metadata = _last_cli_metadata, None
-    return meta
+    """Aggregated telemetry from ``run_claude_cli`` calls since the last consume."""
+    acc = _cli_metadata_accumulator.get()
+    _cli_metadata_accumulator.set([])
+    return _aggregate_cli_metadata(acc or [])
+
+
+def pop_last_cli_metadata() -> dict[str, Any] | None:
+    """Backward-compatible alias for :func:`consume_cli_metadata`."""
+    return consume_cli_metadata()
 
 
 def _cli_metadata_from_envelope(envelope: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -369,9 +417,9 @@ def _result_envelope(stdout: str) -> dict[str, Any]:
 
 def parse_cli_output(stdout: str, *, structured: bool) -> Any:
     """Return the structured output (or the text result), raising on anything else."""
-    global _last_cli_metadata
     envelope = _result_envelope(stdout)
-    _last_cli_metadata = _cli_metadata_from_envelope(envelope)
+    if meta := _cli_metadata_from_envelope(envelope):
+        _metadata_accumulator().append(meta)
 
     if structured and envelope.get("structured_output") is not None:
         return envelope["structured_output"]
@@ -397,8 +445,6 @@ def run_claude_cli(
     timeout: float = 600,
 ) -> Any:
     """Run ``claude -p`` once in a new session on the logged-in subscription."""
-    global _last_cli_metadata
-    _last_cli_metadata = None
     command = build_cli_command(
         system_prompt=system_prompt, json_schema=json_schema, model=model, tools=tools
     )
