@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+if TYPE_CHECKING:
+    from .idempotency import IdempotencyCache
+
 _FAL_URL_SUFFIX = ".fal_url.txt"
+FAL_VIDEO_URL_CACHE_KEY_SUFFIX = "|fal_video_url"
+
+
+def fal_video_url_cache_key(write_key: str) -> str:
+    return f"{write_key}{FAL_VIDEO_URL_CACHE_KEY_SUFFIX}"
 
 
 def i2v_fal_url_sidecar_path(clip_path: Path) -> Path:
@@ -28,4 +38,44 @@ def read_i2v_fal_video_url(clip_path: Path) -> str | None:
     url = sidecar.read_text(encoding="utf-8").strip()
     if not url.startswith("https://"):
         return None
+    return url
+
+
+def extract_https_fal_video_url(payload: Mapping[str, Any] | None) -> str | None:
+    """Read an HTTPS clip URL from executor ``fal_request`` metadata / fal payloads."""
+    if not payload:
+        return None
+    for key in ("fal_video_url", "video_url", "output_video_url", "result_video_url"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.startswith("https://"):
+            return val.strip()
+    for nested in ("video", "output", "result"):
+        block = payload.get(nested)
+        if isinstance(block, dict):
+            url = block.get("url")
+            if isinstance(url, str) and url.startswith("https://"):
+                return url.strip()
+    return None
+
+
+def ensure_i2v_fal_url_sidecar(
+    cache: IdempotencyCache,
+    *,
+    write_key: str,
+    clip_path: Path,
+    fal_request: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Write ``.fal_url.txt`` when missing, using request metadata and idempotency cache."""
+    existing = read_i2v_fal_video_url(clip_path)
+    if existing:
+        return existing
+    url = extract_https_fal_video_url(fal_request)
+    if not url:
+        cached = cache.get(fal_video_url_cache_key(write_key))
+        if isinstance(cached, str) and cached.startswith("https://"):
+            url = cached
+    if not url:
+        return None
+    write_i2v_fal_video_url(clip_path, url)
+    cache.put_completed(fal_video_url_cache_key(write_key), url)
     return url

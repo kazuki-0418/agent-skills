@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from integrations.obsidian import VaultError, VaultReader, VaultWriter
 
 from .audio_cues import produce_edit_spec_audio_cues
+from .fal_clip_urls import ensure_i2v_fal_url_sidecar
 from .budget import AmbiguousPaidAPIError, BudgetExceededError, BudgetGuard, FalBudgetExceededError
 from .executors import ProductionExecutors, default_fake_executors
 from .idempotency import IdempotencyCache, normalized_hash
@@ -426,7 +427,14 @@ def paid_generation_node(
 
     for job in i2v_jobs:
         if job["prefilled"] is not None:
-            cut_results[job["cut"].cut_index] = job["prefilled"]
+            rel = str(job["prefilled"])
+            cut_results[job["cut"].cut_index] = rel
+            ensure_i2v_fal_url_sidecar(
+                cache,
+                write_key=job["write_key"],
+                clip_path=root / rel,
+                fal_request=job.get("fal_request"),
+            )
 
     pending = [job for job in i2v_jobs if job["prefilled"] is None]
     i2v_unit_cost = ex.i2v.credit_cost()
@@ -441,7 +449,7 @@ def paid_generation_node(
         def _generate_clip_only(job: dict[str, Any]) -> tuple[int, str, str]:
             cut = job["cut"]
             ref_hash = job["ref_hash"]
-            fal_request = job["fal_request"] or {}
+            fal_request: dict[str, Any] = dict(job["fal_request"] or {})
             try:
                 artifact_path = ex.i2v.generate_clip(
                     cut,
@@ -452,16 +460,33 @@ def paid_generation_node(
             except AmbiguousPaidAPIError:
                 budget.record_retry(f"cut_{cut.cut_index}")
                 raise
+            ensure_i2v_fal_url_sidecar(
+                cache,
+                write_key=job["write_key"],
+                clip_path=artifact_path,
+                fal_request=fal_request,
+            )
             rel = str(artifact_path.relative_to(root))
             return cut.cut_index, job["write_key"], rel
 
         def _finalize_paid_i2v(idx: int, write_key: str, rel: str) -> None:
             cached = cache.get(write_key)
             if cached:
-                cut_results[idx] = str(cached)
+                rel_cached = str(cached)
+                cut_results[idx] = rel_cached
+                ensure_i2v_fal_url_sidecar(
+                    cache,
+                    write_key=write_key,
+                    clip_path=root / rel_cached,
+                )
                 return
             budget.charge(i2v_unit_cost, label=f"i2v cut {idx}")
             cache.put_completed(write_key, rel)
+            ensure_i2v_fal_url_sidecar(
+                cache,
+                write_key=write_key,
+                clip_path=root / rel,
+            )
             cut_results[idx] = rel
 
         if pending:

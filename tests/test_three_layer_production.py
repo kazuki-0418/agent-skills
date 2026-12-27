@@ -28,12 +28,17 @@ from workflow.production.editing_specs import (
     export_remotion_timeline_props,
     validate_retention_plan,
 )
-from workflow.production.fal_clip_urls import read_i2v_fal_video_url, write_i2v_fal_video_url
+from workflow.production.fal_clip_urls import (
+    ensure_i2v_fal_url_sidecar,
+    fal_video_url_cache_key,
+    read_i2v_fal_video_url,
+    write_i2v_fal_video_url,
+)
 from workflow.production.idempotency import IdempotencyCache
 from workflow.production.manifest import ProductionManifest
 from workflow.production.providers.constants import FAL_SFX_MODEL, FAL_V2A_MODEL
 from workflow.production.providers.cost import estimate_edit_spec_audio_usd
-from workflow.production.executors import default_fake_executors
+from workflow.production.executors import ProductionExecutors, default_fake_executors
 from workflow.production.nodes import paid_generation_node, post_render_qa_node, remotion_render_cache_key
 from workflow.production.providers.fal_adapter import (
     FalPricingEstimateResult,
@@ -306,6 +311,82 @@ def test_produce_v2a_submits_and_places_on_timeline(tmp_path: Path):
     v2a_track = next(t for t in tracks if t["cue_id"] == "mirelo_v2a_cut_0")
     assert v2a_track["start_sec"] == pytest.approx(cut_timeline_start_sec(manifest, 0))
     assert read_i2v_fal_video_url(clip) == "https://cdn.example/cut0.mp4"
+
+
+def test_ensure_i2v_sidecar_from_fal_request_and_cache(tmp_path: Path):
+    cache = IdempotencyCache(tmp_path / "idem")
+    clip = tmp_path / "cut_0_i2v.mp4"
+    clip.write_bytes(b"clip")
+    url = ensure_i2v_fal_url_sidecar(
+        cache,
+        write_key="wk0",
+        clip_path=clip,
+        fal_request={"fal_video_url": "https://cdn.example/from-request.mp4"},
+    )
+    assert url == "https://cdn.example/from-request.mp4"
+    clip.unlink()
+    clip.write_bytes(b"regenerated")
+    cache.put_completed(fal_video_url_cache_key("wk0"), "https://cdn.example/from-request.mp4")
+    restored = ensure_i2v_fal_url_sidecar(cache, write_key="wk0", clip_path=clip)
+    assert restored == "https://cdn.example/from-request.mp4"
+    assert read_i2v_fal_video_url(clip) == "https://cdn.example/from-request.mp4"
+
+
+def test_live_i2v_executor_url_on_request_enables_v2a(tmp_path: Path):
+    class UrlOnlyI2V:
+        def generate_clip(self, cut, *, artifact_dir, reference_hash, fal_request=None):
+            path = artifact_dir / f"cut_{cut.cut_index}_i2v.mp4"
+            path.write_bytes(b"LIVE")
+            assert fal_request is not None
+            fal_request["fal_video_url"] = f"https://fal.cdn.example/cut_{cut.cut_index}.mp4"
+            return path
+
+        def credit_cost(self) -> float:
+            return 1.0
+
+    art = tmp_path / "art"
+    art.mkdir()
+    manifest = _manifest_with_layers()
+    manifest.edit_spec.cuts[0].require_video_sync_sfx = True
+    for name in ("keyframe_cut_0.json", "keyframe_cut_1.json"):
+        (art / name).write_text(
+            json.dumps({"safe_zone_ok": True, "safe_zone_samples": {"0.0": True}}),
+            encoding="utf-8",
+        )
+    base = default_fake_executors()
+    ex = ProductionExecutors(
+        keyframes=base.keyframes,
+        prototype=base.prototype,
+        i2v=UrlOnlyI2V(),
+        voice=base.voice,
+        remotion=base.remotion,
+    )
+    v2a_submits: list[dict] = []
+    adapter = FalQueueAdapter(api_key="k")
+    adapter.pricing_estimator = lambda items, account_pricing=True: estimate_cost_local(items)
+    adapter.submit_sfx = lambda **kw: FalSubmitResponse(  # type: ignore[method-assign]
+        request_id="sfx", status_url=None, response_url=None, raw={}
+    )
+    adapter.submit_video_to_audio = lambda **kw: (  # type: ignore[method-assign]
+        v2a_submits.append(kw)
+        or FalSubmitResponse(request_id="v2a", status_url=None, response_url=None, raw={})
+    )
+    state = {
+        "cheap_stage_approved": True,
+        "artifact_dir": str(art),
+        "production_manifest": manifest.model_dump(),
+        "keyframe_paths": ["keyframe_cut_0.json", "keyframe_cut_1.json"],
+        "max_credits": 500.0,
+        "credits_spent": 0.0,
+        "per_cut_retry_limit": 3,
+        "paid_retry_counts": {},
+        "cut_video_paths": [],
+        "max_run_budget_usd": 50.0,
+    }
+    out = paid_generation_node(state, executors=ex, fal_adapter=adapter)
+    assert out.get("rendered_mp4_path"), out
+    assert v2a_submits
+    assert v2a_submits[0]["video_url"].startswith("https://fal.cdn.example/")
 
 
 def test_fake_i2v_writes_fal_url_sidecar(tmp_path: Path):

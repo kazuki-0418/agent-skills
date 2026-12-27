@@ -26,7 +26,12 @@ class I2VGenerator(Protocol):
         artifact_dir: Path,
         reference_hash: str,
         fal_request: dict[str, Any] | None = None,
-    ) -> Path: ...
+    ) -> Path:
+        """Produce a cut MP4.
+
+        Live executors must either write ``<clip>.fal_url.txt`` (HTTPS fal CDN URL)
+        or set ``fal_video_url`` / ``video.url`` on the ``fal_request`` dict passed in.
+        """
 
     def credit_cost(self) -> float: ...
 
