@@ -4,6 +4,7 @@ Obsidian 読み込み → 不足分の調査 → 生成 → 検証 → 批評 �
 
 ```
 START → obsidian_load_node ─ 不足あり → research_node → generate_node → validate_schema_node → critic_review_node → obsidian_write_node → END
+              （generate で brief 不足など → obsidian_write_node へ直行することあり）
               │                                             ↑                                                             ↑
               ├──── 根拠が揃っている（調査なし） ───────────┘                                                             │
               └──── vault が使えない ─────────────────────────────────────────────────────────────────────────────────────┘

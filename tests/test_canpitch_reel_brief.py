@@ -59,7 +59,42 @@ def test_generate_node_escalates_when_brief_missing():
     state = initial_state(TASK, pre_production_brief=None, max_retries=0)
     update = generate_node(state, generator=lambda *_: {}, domain=CANPITCH_REEL_SCRIPT)
     assert update["needs_human_review"] is True
+    assert update["next_node"] == "obsidian_write_node"
     assert "pre_production_brief" in update["human_review_reason"]
+
+
+def test_graph_skips_validation_when_brief_missing():
+    class RefuseGenerator:
+        def __call__(self, *_):
+            raise AssertionError("generator must not run without a valid brief")
+
+    result, _ = run(
+        domain=CANPITCH_REEL_SCRIPT,
+        pre_production_brief=None,
+        generator=RefuseGenerator(),
+        max_retries=0,
+    )
+    assert result["outcome"] == "ESCALATE_HUMAN"
+    assert "validate_schema_node" not in visits(result)
+    assert "critic_review_node" not in visits(result)
+
+
+def test_load_brief_frontmatter_with_separator_in_value(tmp_path):
+    body = (
+        "---\n"
+        "phase: confirmatory\n"
+        "angle: 英語会議で急に振られて頭が真っ白になるビジネスパーソン向け。恥と焦りが同時に来る瞬間を軸にする。\n"
+        "hypothesis: 冒頭の内面ボイスをそのまま出すと sends_per_reach が改善する。\n"
+        "target_metric: sends_per_reach\n"
+        'guardrails:\n  - "no --- clickbait"\n'
+        "format_constraint: inner_voice_picture_drama の軽量ビジュアルのみ。重い演出は使わない。\n"
+        "---\n"
+        "# notes\n"
+    )
+    path = tmp_path / "brief.md"
+    path.write_text(body, encoding="utf-8")
+    loaded = load_brief_file(path)
+    assert loaded["guardrails"] == ["no --- clickbait"]
 
 
 def test_generator_and_critic_receive_structured_brief():

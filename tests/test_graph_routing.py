@@ -134,7 +134,7 @@ def test_workflow_runs_without_a_vault():
 def test_graph_compiles_with_defaults_and_expected_edges():
     edges = {(e.source, e.target) for e in build_graph().get_graph().edges}
     assert edges == {
-        ("__start__", LOAD), (LOAD, R), (LOAD, G), (LOAD, WRITE), (R, G), (G, V),
+        ("__start__", LOAD), (LOAD, R), (LOAD, G), (LOAD, WRITE), (R, G), (G, V), (G, WRITE),
         (V, C), (V, G), (V, R), (V, WRITE),
         (C, G), (C, R), (C, WRITE), (WRITE, "__end__"),
     }  # fmt: skip

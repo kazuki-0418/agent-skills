@@ -9,6 +9,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from integrations.obsidian.common import split_frontmatter
+
 from ..schemas import NonBlank
 
 Phase = Literal["exploratory", "confirmatory"]
@@ -63,14 +65,15 @@ class CanpitchReelPreProductionBrief(BaseModel):
 
 
 def _parse_mapping(text: str, *, path: Path) -> dict[str, Any]:
-    stripped = text.lstrip()
-    if stripped.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) < 3:
-            raise ValueError(f"{path}: frontmatter is not closed")
-        data = yaml.safe_load(parts[1])
-    elif path.suffix.lower() == ".json":
+    if path.suffix.lower() == ".json":
         data = json.loads(text)
+    elif text.lstrip().startswith("---"):
+        try:
+            data, _ = split_frontmatter(text)
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        if not data:
+            raise ValueError(f"{path}: frontmatter must contain the brief mapping")
     else:
         data = yaml.safe_load(text)
     if not isinstance(data, dict):
