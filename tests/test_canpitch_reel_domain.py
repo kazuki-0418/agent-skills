@@ -542,8 +542,30 @@ def test_beat_timing_accepts_en_dash_and_decimals():
     assert validated(reel_with(beats=beats))["next_node"] == C
 
 
+def test_beat_timing_accepts_half_second_decimal_gap():
+    beats = [
+        {**REEL["beats"][0], "timing_sec": "0-2.5"},
+        {**REEL["beats"][1], "timing_sec": "3.0-9"},
+    ]
+    assert validated(reel_with(beats=beats))["next_node"] == C
+
+
 def test_single_beat_short_reel_passes():
     assert validated(reel_with(beats=[REEL["beats"][0]]))["next_node"] == C
+
+
+def test_vault_multiline_saved_payoff_is_checked():
+    payoff = REEL["business_english_payoff"]
+    multiline_prior = f"{payoff}\n続きの行"
+    voc = {**VOC, "excerpt_or_fact": f"{HOOK}。{payoff}"}
+    draft = reel_with(evidence=[voc])
+    body = f"# Prior\n\n## Hook line\n\n別のフック\n\n## Business english payoff\n\n{multiline_prior}\n"
+    context = [{"path": "wiki/prior.md", "kind": "wiki", "content": body, "recent_reel_script_rank": "1"}]
+    state = initial_state(TASK, [FAILURE_MODES])
+    state.update(draft=draft, evidence=[finding(**voc)], vault_context=context)
+    update = validate_schema_node(state, domain=CANPITCH_REEL_SCRIPT)
+    assert update["next_node"] == G
+    assert "business_english_payoff repeats" in "; ".join(update["validation_errors"])
 
 
 def test_vault_duplicate_hook_regenerates():

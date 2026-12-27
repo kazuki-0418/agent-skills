@@ -132,6 +132,8 @@ _HOOK_MAX_JA_CHARS = 45
 _HOOK_MAX_ASCII_CHARS = 90
 _REEL_MAX_SEC = 60.0
 _MAX_BEAT_GAP_SEC = 0.5
+# Float subtraction on parsed decimals can nudge an exact half-second gap above 0.5.
+_TIMING_EPS_SEC = 1e-6
 _JACCARD_REPEAT_THRESHOLD = 0.75
 _MIN_SURFACE_COMPARE_CHARS = 8
 
@@ -182,7 +184,7 @@ def _validate_beat_timings(timing_values: Sequence[str]) -> None:
                 f"(previous ends at {prev_end}, this starts at {curr_start})"
             )
         gap = curr_start - prev_end
-        if gap > _MAX_BEAT_GAP_SEC:
+        if gap > _MAX_BEAT_GAP_SEC + _TIMING_EPS_SEC:
             raise ValueError(
                 f"beats.{index}.timing_sec: {gap:.2f}s silent gap after previous beat "
                 f"(max {_MAX_BEAT_GAP_SEC}s)"
@@ -237,9 +239,9 @@ def _surfaces_from_wiki_note(content: str) -> tuple[str | None, str | None]:
     hook = _wiki_section(content, "Hook line")
     payoff = _wiki_section(content, "Business english payoff")
     if hook:
-        hook = hook.splitlines()[0].strip()
+        hook = _collapse_ws(hook)
     if payoff:
-        payoff = payoff.splitlines()[0].strip()
+        payoff = _collapse_ws(payoff)
     return hook, payoff
 
 
